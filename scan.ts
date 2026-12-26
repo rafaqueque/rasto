@@ -6,11 +6,11 @@ import { parseArgs } from "node:util";
 
 const { values, positionals: [input, ...names] } = parseArgs({
   args: Bun.argv.slice(2),
-  options: { denoise: { type: "boolean" }, crop: { type: "string" } },
+  options: { retry: { type: "boolean" }, denoise: { type: "boolean" }, crop: { type: "string" } },
   allowPositionals: true,
 });
 if (!input || !names.length || names.some(name => !name.trim())) {
-  console.error("Usage: bun scan.ts [--denoise] [--crop auto|L,T,R,B] IMAGE QUERY [QUERY ...]");
+  console.error("Usage: bun scan.ts [--retry] [--denoise] [--crop auto|L,T,R,B] IMAGE QUERY [QUERY ...]");
   process.exit(2);
 }
 const image = await realpath(input);
@@ -26,26 +26,37 @@ if (!reader || !Bun.which(rasto)) {
 const out = await mkdtemp(join(tmpdir(), "rasto-"));
 try {
   let scan = image;
-  if (values.denoise || values.crop !== undefined) {
+  const retry = join(out, "enlarged.png");
+  if (values.retry || values.denoise || values.crop !== undefined) {
     scan = join(out, "prepared.png");
     const python = join(dirname(reader), "python3");
     const prep = Bun.spawn([
       python, "-I", join(import.meta.dir, "prepare.py"), image, scan,
+      ...(values.retry ? ["--retry", retry] : []),
       ...(values.denoise ? ["--denoise"] : []),
       ...(values.crop !== undefined ? ["--crop", values.crop] : []),
     ], { stderr: "inherit" });
     if (await prep.exited !== 0) throw new Error("Scan preparation failed.");
   }
-  const ocr = Bun.spawn([reader, "read", "-o", out, scan], {
+  const scans = values.retry ? [scan, retry] : [scan];
+  const ocr = Bun.spawn([reader, "read", "-o", out, ...scans], {
     stdout: "inherit", stderr: "inherit",
   });
   if (await ocr.exited !== 0) throw new Error("Image transcription failed.");
-  const text = join(out, basename(dirname(scan)), basename(scan, extname(scan)) + ".txt");
-  if (!(await Bun.file(text).text()).trim()) throw new Error("No handwriting recognized.");
+  const transcripts = scans.map(path =>
+    join(out, basename(dirname(path)), basename(path, extname(path)) + ".txt")
+  );
+  const readings = await Promise.all(transcripts.map(path => Bun.file(path).text()));
+  if (readings.every(text => !text.trim())) throw new Error("No handwriting recognized.");
   for (const name of names) {
-    const result = Bun.spawnSync([rasto, "find", name, text, "--details"], { stderr: "inherit" });
-    if (!result.success) throw new Error("Search failed.");
-    console.log(name, result.stdout.toString().trim());
+    const results = transcripts.map((text, i) => {
+      if (!readings[i].trim()) return "No handwriting recognized";
+      const result = Bun.spawnSync([rasto, "find", name, text, "--details"], { stderr: "inherit" });
+      if (!result.success) throw new Error("Search failed.");
+      return result.stdout.toString().trim();
+    });
+    console.log(name, results[0]);
+    if (values.retry && results[1] !== results[0]) console.log("  2×", results[1]);
   }
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));

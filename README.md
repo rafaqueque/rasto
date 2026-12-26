@@ -46,7 +46,7 @@ The optional Bun command uses a local `assento read` installation with Kraken an
 ASSENTO=/path/to/assento bun scan.ts private/page.jpg "Teresa" "Albuquerque" "001122"
 ```
 
-This runs OCR once per image, searches every query with the Blood binary, and removes temporary transcripts on completion. It accepts JPEG, PNG, TIFF and WebP files. Use the original scan when possible. A reduced preview can lose enough detail to hide entire names. A negative result only means the transcription lacked a match.
+By default this runs OCR once per image, searches every query with the Blood binary, and removes temporary transcripts on completion. It accepts JPEG, PNG, TIFF and WebP files. Use the original scan when possible. A reduced preview can lose enough detail to hide entire names. A negative result only means the transcription lacked a match.
 
 Any query containing an ASCII digit requires an exact sequence of normalized tokens. Case and accents are ignored, but repeated digits, leading zeros and token boundaries matter. Fuzzy matching applies only to queries without digits.
 
@@ -93,3 +93,13 @@ Use a folder of Assento JSON transcripts. This mode reads only `.json` files, in
 The output has four tab-separated fields — page path, query, column type and number, and the strongest match in that column. Column and line numbers start at one. As in Assento, the column with the most text is treated as the body. Other columns are searched separately as margins. This heuristic can mislabel two-page spreads.
 
 For consecutive pages in the same folder and book, body searches include the first two lines of the next body column. A split name is attributed to the starting page and shows both paths and line numbers. Filenames must share a prefix ending in `m` or `p` followed by a page number, optionally with a numeric archive suffix, such as `book_m9_210.json` and `book_m10_304.json`. Gaps break the sequence. Unnumbered files are searched independently. Check fuzzy candidates against the scans.
+
+### Retry a low-resolution scan
+
+```sh
+bun scan.ts --retry private/page.jpg "Teresa" "Albuquerque"
+```
+
+This optional mode sends two versions to the same local reader in one invocation. The first uses your usual crop and denoise settings. The second doubles both dimensions with Lanczos resampling after those steps. The first result stays visible. A second line marked `2×` appears when the result or line number differs. Line numbers belong to each version’s own transcript.
+
+Use this for small scans when you cannot get the original. It runs recognition twice and limits the prepared input to four megapixels before enlargement. A second reading can introduce errors as well as recover words. Compare both against the handwriting before accepting a name.

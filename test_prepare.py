@@ -46,3 +46,12 @@ class PreparationTests(unittest.TestCase):
             if x is not None:
                 draw.line((x, 0, x, 299), fill="black", width=3)
             self.assertEqual(prepare(image, "auto").tobytes(), image.tobytes())
+
+    def test_retry_doubles_the_prepared_region_without_changing_it(self):
+        from prepare import enlarged
+        source = Image.new("RGB", (40, 30), "white")
+        region = prepare(source, "5,5,35,25")
+        self.assertEqual(enlarged(region).size, (60, 40))
+        self.assertEqual(region.size, (30, 20))
+        with self.assertRaises(ValueError):
+            enlarged(Image.new("L", (2001, 2000)))

@@ -80,11 +80,18 @@ def prepare(source, crop=None, denoise=False):
     return image
 
 
+def enlarged(image):
+    if image.width * image.height > 4_000_000:
+        raise ValueError("Retry is for small scans. Crop the page or omit --retry.")
+    return image.resize((2 * image.width, 2 * image.height), Image.Resampling.LANCZOS)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source")
     parser.add_argument("output")
     parser.add_argument("--crop")
+    parser.add_argument("--retry")
     parser.add_argument("--denoise", action="store_true")
     args = parser.parse_args()
     try:
@@ -92,5 +99,8 @@ if __name__ == "__main__":
             result = prepare(source, args.crop, args.denoise)
             with open(args.output, "xb") as output:
                 result.save(output, format="PNG")
+            if args.retry:
+                with open(args.retry, "xb") as output:
+                    enlarged(result).save(output, format="PNG")
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
