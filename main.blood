@@ -61,11 +61,26 @@ priv fn distance(a: str, b: str) -> u64 {
     row[b.len()]
 }
 
+priv fn contains_digit(text: str) -> bool {
+    for c in text.chars() {
+        if c >= 48 && c <= 57 { return true }
+    }
+    false
+}
+
 priv fn matches(text: str, query: str) -> bool {
     let parts = words(query)
+    let tokens = words(text)
+    // Keep identifiers intact before spelling rules collapse repeated digits.
+    if contains_digit(query) {
+        for i in 0..tokens.len() {
+            if i + parts.len() > tokens.len() { break }
+            if tokens.slice(i, i + parts.len()) == parts { return true }
+        }
+        return false
+    }
     let target = fold(std.text.join(parts, ""))
     if target.is_empty() { return false }
-    let tokens = words(text)
     for i in 0..tokens.len() {
         let joined = ""
         for j in i..smaller(tokens.len(), i+parts.len()+2) {
@@ -102,4 +117,14 @@ test "line breaks and OCR errors" {
     assert matches("de Alburquerque", "Albuquerque")
     assert !matches("Manuel de Carvalho", "Carvalheiro")
     assert !matches("Maria", "---")
+}
+
+test "numeric queries require complete tokens" {
+    assert matches("Ref. 001122.", "001122")
+    assert !matches("Ref. 001123", "001122")
+    assert !matches("Ref. 00112", "001122")
+    assert !matches("Ref. 012", "001122")
+    assert !matches("Ref. 001 122", "001122")
+    assert !matches("Ref. 0011223", "001122")
+    assert !matches("Ref. 001123", "Ref 001122")
 }

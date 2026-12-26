@@ -24,3 +24,15 @@ The prototype reads one UTF-8 text file into memory. It folds common Portuguese 
 Next steps are to report matching text and line numbers, rank overlapping hits, then support structured OCR pages with separate margins and consecutive page boundaries. OCR itself runs separately.
 
 Use invented examples in tests. Keep private documents under the ignored `private/` directory or outside this repository.
+
+## Search a scan
+
+The optional Bun command uses a local `assento read` installation with Kraken and Fête. Install the reader and its model separately. Set `ASSENTO` to the executable path or put `assento` on PATH. Build Rasto first.
+
+```sh
+ASSENTO=/path/to/assento bun scan.ts private/page.jpg "Teresa" "Albuquerque" "001122"
+```
+
+This runs OCR once per image, searches every query with the Blood binary, and removes temporary transcripts on completion. It accepts JPEG, PNG, TIFF and WebP files. Use the original scan when possible. A reduced preview can lose enough detail to hide entire names. A negative result only means the transcription lacked a match.
+
+Any query containing an ASCII digit requires an exact sequence of normalized tokens. Case and accents are ignored, but repeated digits, leading zeros and token boundaries matter. Fuzzy matching applies only to queries without digits.
