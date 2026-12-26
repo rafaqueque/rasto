@@ -2,10 +2,15 @@
 import { mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join } from "node:path";
+import { parseArgs } from "node:util";
 
-const [input, ...names] = Bun.argv.slice(2);
+const { values, positionals: [input, ...names] } = parseArgs({
+  args: Bun.argv.slice(2),
+  options: { denoise: { type: "boolean" }, crop: { type: "string" } },
+  allowPositionals: true,
+});
 if (!input || !names.length || names.some(name => !name.trim())) {
-  console.error("Usage: bun scan.ts IMAGE QUERY [QUERY ...]");
+  console.error("Usage: bun scan.ts [--denoise] [--crop L,T,R,B] IMAGE QUERY [QUERY ...]");
   process.exit(2);
 }
 const image = await realpath(input);
@@ -20,17 +25,31 @@ if (!reader || !Bun.which(rasto)) {
 }
 const out = await mkdtemp(join(tmpdir(), "rasto-"));
 try {
-  const ocr = Bun.spawn([reader, "read", "-o", out, image], {
+  let scan = image;
+  if (values.denoise || values.crop !== undefined) {
+    scan = join(out, "prepared.png");
+    const python = join(dirname(reader), "python3");
+    const prep = Bun.spawn([
+      python, "-I", join(import.meta.dir, "prepare.py"), image, scan,
+      ...(values.denoise ? ["--denoise"] : []),
+      ...(values.crop !== undefined ? ["--crop", values.crop] : []),
+    ], { stderr: "inherit" });
+    if (await prep.exited !== 0) throw new Error("Scan preparation failed.");
+  }
+  const ocr = Bun.spawn([reader, "read", "-o", out, scan], {
     stdout: "inherit", stderr: "inherit",
   });
   if (await ocr.exited !== 0) throw new Error("Image transcription failed.");
-  const text = join(out, basename(dirname(image)), basename(image, ext) + ".txt");
+  const text = join(out, basename(dirname(scan)), basename(scan, extname(scan)) + ".txt");
   if (!(await Bun.file(text).text()).trim()) throw new Error("No handwriting recognized.");
   for (const name of names) {
     const result = Bun.spawnSync([rasto, "find", name, text], { stderr: "inherit" });
     if (!result.success) throw new Error("Search failed.");
     console.log(name, result.stdout.toString().trim());
   }
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
 } finally {
   await rm(out, { recursive: true, force: true });
 }
