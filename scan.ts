@@ -10,7 +10,7 @@ const { values, positionals: [input, ...names] } = parseArgs({
   allowPositionals: true,
 });
 if (!input || !names.length || names.some(name => !name.trim())) {
-  console.error("Usage: bun scan.ts [--denoise] [--crop L,T,R,B] IMAGE QUERY [QUERY ...]");
+  console.error("Usage: bun scan.ts [--denoise] [--crop auto|L,T,R,B] IMAGE QUERY [QUERY ...]");
   process.exit(2);
 }
 const image = await realpath(input);

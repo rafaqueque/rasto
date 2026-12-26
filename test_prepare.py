@@ -22,3 +22,27 @@ class PreparationTests(unittest.TestCase):
         for crop in ("", "1,2,3", "-1,1,3,4", "1,2,8,4", "0,0,2,7", "1,1,1,3", "1,3,2,1"):
             with self.subTest(crop=crop), self.assertRaises(ValueError):
                 prepare(image, crop)
+
+    def test_auto_follows_tilted_margin_and_skips_heading(self):
+        from PIL import ImageDraw
+        image = Image.new("RGB", (240, 320), "white")
+        draw = ImageDraw.Draw(image)
+        draw.line((30, 0, 38, 319), fill="black", width=3)
+        draw.line((40, 10, 230, 10), fill="black")
+        for y in range(32, 320, 16):
+            draw.line((0, y, 22, y), fill="black", width=2)
+            draw.line((45, y, 230, y), fill="black", width=2)
+        result = prepare(image, "auto")
+        self.assertTrue(190 <= result.width <= 200)
+        self.assertTrue(288 <= result.height < 310)
+        mirrored = prepare(image.transpose(Image.Transpose.FLIP_LEFT_RIGHT), "auto")
+        self.assertLessEqual(abs(mirrored.width - result.width), 3)
+
+    def test_auto_keeps_ambiguous_scans(self):
+        from PIL import ImageDraw
+        image = Image.new("RGB", (200, 300), "white")
+        draw = ImageDraw.Draw(image)
+        for x in (None, 100, 198):
+            if x is not None:
+                draw.line((x, 0, x, 299), fill="black", width=3)
+            self.assertEqual(prepare(image, "auto").tobytes(), image.tobytes())

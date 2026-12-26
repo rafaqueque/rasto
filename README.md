@@ -48,3 +48,13 @@ bun scan.ts --denoise --crop 20,40,520,760 private/page.jpg "Teresa" "001122"
 Choose the coordinates for your own scan. They are left, top, right and bottom in pixels from the top left after orientation correction. Right and bottom are exclusive. This example requires an image at least 520 pixels wide and 760 high.
 
 Preparation uses Pillow from the Python environment alongside the configured reader. It writes a temporary PNG and leaves the source untouched. Run the synthetic tests with that environment’s `python3 -B -m unittest test_prepare`.
+
+### Detect a ruled text column
+
+```sh
+bun scan.ts --crop auto --denoise private/page.jpg "Teresa" "001122"
+```
+
+Use `--crop auto` for the main body of a register with a narrow side column. It uses NumPy in the reader environment to look for a consistent vertical divider, allowing a slight tilt. It can skip a heading above a clear gap. If it cannot identify a dominant column, it keeps the full frame. Denoising is independent and optional.
+
+The crop can omit margin notes, headings or letters touching a tilted rule. Search the original too when those matter. Use manual coordinates for unruled pages or equally wide columns.
