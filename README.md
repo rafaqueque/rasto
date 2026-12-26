@@ -58,3 +58,13 @@ bun scan.ts --crop auto --denoise private/page.jpg "Teresa" "001122"
 Use `--crop auto` for the main body of a register with a narrow side column. It uses NumPy in the reader environment to look for a consistent vertical divider, allowing a slight tilt. It can skip a heading above a clear gap. If it cannot identify a dominant column, it keeps the full frame. Denoising is independent and optional.
 
 The crop can omit margin notes, headings or letters touching a tilted rule. Search the original too when those matter. Use manual coordinates for unruled pages or equally wide columns.
+
+### Review a match
+
+Image searches show the best candidate for each query. To see the same evidence in a saved transcript, run `./rasto find Teresa examples/sample.txt --details`. Omit the flag for the original yes/no output.
+
+- **Token match** means the words agree after ignoring case, accents and punctuation between words.
+- **Spelling variant** means historical spelling rules or joining words made the strings identical.
+- **Possible match** includes a similarity percentage based on edit distance after spelling normalization. It measures text similarity and says nothing about whether the OCR read the handwriting correctly.
+
+Rasto prefers a token match over a spelling variant, then the highest similarity. Ties use the first candidate encountered. Line numbers start at one in the transcript. The displayed words retain their spelling and accents, with punctuation and line breaks between them replaced by spaces. Verify important findings against the scan.

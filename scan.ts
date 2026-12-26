@@ -43,7 +43,7 @@ try {
   const text = join(out, basename(dirname(scan)), basename(scan, extname(scan)) + ".txt");
   if (!(await Bun.file(text).text()).trim()) throw new Error("No handwriting recognized.");
   for (const name of names) {
-    const result = Bun.spawnSync([rasto, "find", name, text], { stderr: "inherit" });
+    const result = Bun.spawnSync([rasto, "find", name, text, "--details"], { stderr: "inherit" });
     if (!result.success) throw new Error("Search failed.");
     console.log(name, result.stdout.toString().trim());
   }

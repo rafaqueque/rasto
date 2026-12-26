@@ -15,19 +15,26 @@ priv fn letter(c: u32) -> str {
     }
 }
 
-priv fn words(text: str) -> Vec<str> {
-    let list = Vec.new<str>()
-    let word = ""
+priv struct Word { key: str, original: str, line: u64 }
+
+priv fn words(text: str) -> Vec<Word> {
+    let list = Vec.new<Word>()
+    let key = ""
+    let original = ""
+    let line: u64 = 1
     for c in text.chars() {
-        if c >= 768 && c <= 879 { continue }
         let ch = letter(c)
-        if !ch.is_empty() { word.push(ch) }
-        else if !word.is_empty() {
-            list.push(move word)
-            word = ""
+        if !ch.is_empty() || (c >= 768 && c <= 879 && !key.is_empty()) {
+            key.push(ch)
+            original.push(std.text.from_scalar(c))
+        } else if !key.is_empty() {
+            list.push(Word { key: move key, original: move original, line })
+            key = ""
+            original = ""
         }
+        if c == 10 { line = line + 1 }
     }
-    if !word.is_empty() { list.push(move word) }
+    if !key.is_empty() { list.push(Word { key: move key, original: move original, line }) }
     list
 }
 
@@ -68,42 +75,75 @@ priv fn contains_digit(text: str) -> bool {
     false
 }
 
-priv fn matches(text: str, query: str) -> bool {
-    let parts = words(query)
-    let tokens = words(text)
-    // Keep identifiers intact before spelling rules collapse repeated digits.
-    if contains_digit(query) {
-        for i in 0..tokens.len() {
-            if i + parts.len() > tokens.len() { break }
-            if tokens.slice(i, i + parts.len()) == parts { return true }
-        }
-        return false
+priv fn describe(tokens: Vec<Word>, first: u64, last: u64, label: str) -> str {
+    let start = tokens[first].line
+    let end = tokens[last].line
+    let where = if start == end { "line $start" } else { "lines $start–$end" }
+    let found = ""
+    for k in first..=last {
+        if k != first { found.push(" ") }
+        found.push(tokens[k].original)
     }
-    let target = fold(std.text.join(parts, ""))
-    if target.is_empty() { return false }
+    "$label · $where · $found"
+}
+
+priv fn search(text: str, query: str) -> str {
+    let parts = words(query)
+    if parts.is_empty() { return "" }
+    let tokens = words(text)
+    let numeric = contains_digit(query)
+    let key = ""
+    for part in parts { key.push(part.key) }
+    let target = fold(key)
+    let best = ""
+    let errors: u64 = 1
+    let width: u64 = 1
     for i in 0..tokens.len() {
         let joined = ""
+        let same = true
         for j in i..smaller(tokens.len(), i+parts.len()+2) {
-            joined.push(tokens[j])
+            same = same && j-i < parts.len() && tokens[j].key == parts[j-i].key
+            if same && j-i+1 == parts.len() {
+                return describe(tokens, i, j, "Token match")
+            }
+            // Never apply spelling rules or edit distance to identifiers.
+            if numeric {
+                if !same { break }
+                continue
+            }
+            joined.push(tokens[j].key)
             let name = fold(joined)
             let longest = name.len()+target.len()-smaller(name.len(),target.len())
             if smaller(name.len(),target.len())*5 < longest*4 { continue }
-            if distance(name,target)*5 <= longest { return true }
+            let edits = distance(name,target)
+            if edits*5 <= longest && edits*width < errors*longest {
+                errors = edits
+                width = longest
+                let score = (longest-edits)*100/longest
+                let label = if edits == 0 { "Spelling variant" } else { "Possible match ($score%)" }
+                best = describe(tokens, i, j, label)
+            }
         }
     }
-    false
+    best
+}
+
+priv fn matches(text: str, query: str) -> bool {
+    !search(text, query).is_empty()
 }
 
 pub fn main() fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() != 3 || args[0] != "find" || words(args[1]).is_empty() {
-            std.sys.Stdio.write_err_bytes("Usage: rasto find NAME FILE.txt\n")?
+        let details = args.len() == 4 && args[3] == "--details"
+        if (!details && args.len() != 3) || args[0] != "find" || words(args[1]).is_empty() {
+            std.sys.Stdio.write_err_bytes("Usage: rasto find NAME FILE.txt [--details]\n")?
             fail std.Malformed { at: 0 }
         }
         let text = std.sys.Fs.read_text(args[2])?
-        if matches(text,args[1]) { std.sys.Stdio.write_out("Match\n")? }
-        else { std.sys.Stdio.write_out("No match\n")? }
+        let hit = search(text,args[1])
+        let result = if hit.is_empty() { "No match" } else if details { hit } else { "Match" }
+        std.sys.Stdio.write_out("$result\n")?
     }
 }
 
@@ -127,4 +167,17 @@ test "numeric queries require complete tokens" {
     assert !matches("Ref. 001 122", "001122")
     assert !matches("Ref. 0011223", "001122")
     assert !matches("Ref. 001123", "Ref 001122")
+}
+
+test "evidence keeps the source words and line numbers" {
+    assert search("Dona\nJOÃO", "Joao") == "Token match · line 2 · JOÃO"
+    assert search("Albu-\nquerque", "Albuquerque") == "Spelling variant · lines 1–2 · Albu querque"
+    assert search("Thereza", "Teresa") == "Spelling variant · line 1 · Thereza"
+    assert search("Marta", "Maria") == "Possible match (80%) · line 1 · Marta"
+}
+
+test "prefer a later token match and preserve repeated digits" {
+    assert search("Marta\nMaria", "Maria") == "Token match · line 2 · Maria"
+    assert search("Thereza\nTeresa", "Teresa") == "Token match · line 2 · Teresa"
+    assert search("00112\n001122", "001122") == "Token match · line 2 · 001122"
 }
