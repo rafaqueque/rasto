@@ -81,3 +81,15 @@ Image searches show the best candidate for each query. To see the same evidence 
 - **Possible match** includes a similarity percentage based on edit distance after spelling normalization. It measures text similarity and says nothing about whether the OCR read the handwriting correctly.
 
 Rasto prefers a token match over a spelling variant, then the highest similarity. Ties use the first candidate encountered. Line numbers start at one in the transcript. The displayed words retain their spelling and accents, with punctuation and line breaks between them replaced by spaces. Verify important findings against the scan.
+
+## Search structured OCR pages
+
+```sh
+./rasto pages private/books Albuquerque "Ana Rita" > private/pages.tsv
+```
+
+Use a folder of Assento JSON transcripts. This mode reads only `.json` files, including subfolders. Each file must have a `columns` array of arrays of line objects with a `text` string. Keep unrelated JSON elsewhere. A malformed page stops the search and may leave a partial report.
+
+The output has four tab-separated fields — page path, query, column type and number, and the strongest match in that column. Column and line numbers start at one. As in Assento, the column with the most text is treated as the body. Other columns are searched separately as margins. This heuristic can mislabel two-page spreads.
+
+For consecutive pages in the same folder and book, body searches include the first two lines of the next body column. A split name is attributed to the starting page and shows both paths and line numbers. Filenames must share a prefix ending in `m` or `p` followed by a page number, optionally with a numeric archive suffix, such as `book_m9_210.json` and `book_m10_304.json`. Gaps break the sequence. Unnumbered files are searched independently. Check fuzzy candidates against the scans.

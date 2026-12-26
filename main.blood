@@ -77,10 +77,10 @@ priv fn contains_digit(text: str) -> bool {
     false
 }
 
-priv fn describe(tokens: Vec<Word>, first: u64, last: u64, label: str) -> str {
+priv fn describe(tokens: Vec<Word>, first: u64, last: u64, label: str, own: u64, continuation: str) -> str {
     let start = tokens[first].line
     let end = tokens[last].line
-    let where = if start == end { "line $start" } else { "lines $start–$end" }
+    let where = if end > own { "line $start → $continuation line ${end-own}" } else if start == end { "line $start" } else { "lines $start–$end" }
     let found = ""
     for k in first..=last {
         if k != first { found.push(" ") }
@@ -108,8 +108,27 @@ priv fn same_tokens(tokens: Vec<Word>, first: u64, parts: Vec<Word>) -> bool {
     true
 }
 
+// A trailing word on this page can turn a next-page name into a weaker
+// fuzzy duplicate. Prefer the shorter reading when it is at least as good.
+priv fn belongs_to_next(tokens: Vec<Word>, last: u64, own: u64, target: str, errors: u64, width: u64, mut row: Vec<u64>) -> bool {
+    let suffix = ""
+    for offset in 0..=last {
+        let word = tokens[last-offset]
+        if word.line <= own { break }
+        suffix = "${word.key}$suffix"
+        let name = fold(suffix)
+        let longest = name.len()+target.len()-smaller(name.len(),target.len())
+        if distance(name, target, longest/5, mut row)*width <= errors*longest { return true }
+    }
+    false
+}
+
 // Fold each candidate once across all queries. Keep only the best span per query.
 priv fn search_page(text: str, queries: Vec<Query>) -> Vec<str> {
+    search_column(text, queries, std.u64.MAX, "")
+}
+
+priv fn search_column(text: str, queries: Vec<Query>, own: u64, continuation: str) -> Vec<str> {
     let tokens = words(text)
     let empty = Best { first: 0, last: 0, errors: 1, width: 0, exact: false }
     let best = Vec.filled<Best>(queries.len(), empty)
@@ -122,7 +141,7 @@ priv fn search_page(text: str, queries: Vec<Query>) -> Vec<str> {
     let row = Vec.filled<u64>(max_width+1, 0)
     let remaining = queries.len()
     for i in 0..tokens.len() {
-        if remaining == 0 { break }
+        if tokens[i].line > own || remaining == 0 { break }
         let joined = ""
         for j in i..smaller(tokens.len(), i+span) {
             joined.push(tokens[j].key)
@@ -146,6 +165,9 @@ priv fn search_page(text: str, queries: Vec<Query>) -> Vec<str> {
                 if short*5 < longest*4 { continue }
                 let edits = distance(name, q.target, longest/5, mut row)
                 if edits*5 <= longest && (prior.width == 0 || edits*prior.width < prior.errors*longest) {
+                    if tokens[j].line > own && belongs_to_next(tokens, j, own, q.target, edits, longest, mut row) {
+                        continue
+                    }
                     best[k] = Best { first: i, last: j, errors: edits, width: longest, exact: false }
                 }
             }
@@ -159,7 +181,7 @@ priv fn search_page(text: str, queries: Vec<Query>) -> Vec<str> {
         }
         let score = (hit.width-hit.errors)*100/hit.width
         let label = if hit.exact { "Token match" } else if hit.errors == 0 { "Spelling variant" } else { "Possible match ($score%)" }
-        results.push(describe(tokens, hit.first, hit.last, label))
+        results.push(describe(tokens, hit.first, hit.last, label, own, continuation))
     }
     results
 }
@@ -171,20 +193,26 @@ priv fn search(text: str, query: str) -> str {
 }
 
 priv fn scan_dir(dir: str, args: Vec<str>, queries: Vec<Query>) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let structured = args[0] == "pages"
+    let suffix = if structured { ".json" } else { ".txt" }
     let files = Vec.new<str>()
     let dirs = Vec.new<str>()
     for entry in std.sys.Fs.list(dir)? {
         let path = std.path.join(dir, entry.name)
         if entry.kind is .Dir { dirs.push(move path) }
-        else if entry.kind is .File && entry.name.ends_with(".txt") { files.push(move path) }
+        else if entry.kind is .File && entry.name.ends_with(suffix) { files.push(move path) }
     }
-    files.sort()
     dirs.sort()
-    for path in files {
-        let results = search_page(std.sys.Fs.read_text(path)?, queries)
-        for k in 0..results.len() {
-            if !results[k].is_empty() {
-                std.sys.Stdio.write_out("$path\t${args[k+2]}\t${results[k]}\n")?
+    if structured {
+        scan_pages(files, args, queries)?
+    } else {
+        files.sort()
+        for path in files {
+            let results = search_page(std.sys.Fs.read_text(path)?, queries)
+            for k in 0..results.len() {
+                if !results[k].is_empty() {
+                    std.sys.Stdio.write_out("$path\t${args[k+2]}\t${results[k]}\n")?
+                }
             }
         }
     }
@@ -200,7 +228,7 @@ priv fn matches(text: str, query: str) -> bool {
 pub fn main() fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() >= 3 && args[0] == "batch" {
+        if args.len() >= 3 && (args[0] == "batch" || args[0] == "pages") {
             let queries = Vec.new<Query>()
             for i in 2..args.len() {
                 let q = compile_query(args[i])
@@ -216,7 +244,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed } {
         }
         let details = args.len() == 4 && args[3] == "--details"
         if (!details && args.len() != 3) || args[0] != "find" || words(args[1]).is_empty() {
-            std.sys.Stdio.write_err_bytes("Usage: rasto find NAME FILE.txt [--details]\n       rasto batch DIRECTORY NAME [NAME ...]\n")?
+            std.sys.Stdio.write_err_bytes("Usage: rasto find NAME FILE.txt [--details]\n       rasto batch|pages DIRECTORY NAME [NAME ...]\n")?
             fail std.Malformed { at: 0 }
         }
         let text = std.sys.Fs.read_text(args[2])?

@@ -1,0 +1,131 @@
+namespace rasto
+
+@derive(std.Json)
+priv struct Line { text: str }
+
+@derive(std.Json)
+priv struct Page { columns: Vec<Vec<Line>> }
+
+priv struct Leaf { path: str, book: str, number: u64 }
+
+priv fn digits_start(path: str, end: u64) -> u64 {
+    for n in 0..end {
+        let c = path.byte(end-n-1)
+        if c < 48 || c > 57 { return end-n }
+    }
+    0
+}
+
+// A trailing numeric archive ID is independent of the page sequence.
+priv fn leaf(path: str) -> Leaf {
+    let single = Leaf { path: path.clone(), book: "", number: 0 }
+    if !path.ends_with(".json") { return single }
+    let end = path.len()-5
+    let start = digits_start(path,end)
+    if start < end && start > 0 && path.byte(start-1) == 95 {
+        end = start-1
+        start = digits_start(path,end)
+    }
+    if start == 0 || start == end { return single }
+    let marker = path.byte(start-1)
+    if marker != 109 && marker != 112 { return single }
+    let number = std.num.parse_u64(path[start..end]) ?? std.u64.MAX
+    if number == std.u64.MAX { return single }
+    Leaf { path: path.clone(), book: path[0..start].clone(), number }
+}
+
+priv fn consecutive(a: Leaf, b: Leaf) -> bool {
+    !a.book.is_empty() && a.book == b.book && b.number == a.number+1
+}
+
+priv fn body(page: Page) -> u64 {
+    let index: u64 = 0
+    let longest: u64 = 0
+    for i in 0..page.columns.len() {
+        let length: u64 = 0
+        for line in page.columns[i] {
+            for c in line.text.chars() { length = length+1 }
+        }
+        if length > longest {
+            longest = length
+            index = i
+        }
+    }
+    index
+}
+
+priv fn read_page(path: str) -> Page needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    try { std.json.decode<Page>(text)? } catch {
+        std.json.Bad { at, .. } => {
+            std.sys.Stdio.write_err_bytes("Invalid OCR page $path at byte $at\n")?
+            fail std.Malformed { at }
+        }
+    }
+}
+
+priv fn report_page(path: str, page: Page, next: Page, continuation: str, args: Vec<str>, queries: Vec<Query>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let main_col = body(page)
+    for i in 0..page.columns.len() {
+        let col = page.columns[i]
+        if col.is_empty() { continue }
+        let lines = Vec.new<str>()
+        for line in col { lines.push(line.text.clone()) }
+        if i == main_col && !continuation.is_empty() && !next.columns.is_empty() {
+            let after = next.columns[body(next)]
+            for j in 0..smaller(2,after.len()) { lines.push(after[j].text.clone()) }
+        }
+        let kind = if i == main_col { "body" } else { "margin" }
+        let results = search_column(std.text.join(lines,"\n"), queries, col.len(), continuation)
+        for k in 0..results.len() {
+            if !results[k].is_empty() {
+                std.sys.Stdio.write_out("$path\t${args[k+2]}\t$kind ${i+1}\t${results[k]}\n")?
+            }
+        }
+    }
+}
+
+priv fn scan_pages(files: Vec<str>, args: Vec<str>, queries: Vec<Query>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if files.is_empty() { return }
+    let leaves = Vec.new<Leaf>()
+    for path in files { leaves.push(leaf(path)) }
+    leaves.sort_by { (a: Leaf, b: Leaf) -> Ordering =>
+        if a.book != b.book { a.book.cmp(b.book) }
+        else if a.number != b.number { a.number.cmp(b.number) }
+        else { a.path.cmp(b.path) }
+    }
+    let current = read_page(leaves[0].path)?
+    for i in 1..leaves.len() {
+        let next = read_page(leaves[i].path)?
+        let link = if consecutive(leaves[i-1],leaves[i]) { leaves[i].path.clone() } else { "" }
+        report_page(leaves[i-1].path, current, next, link, args, queries)?
+        current = move next
+    }
+    report_page(leaves[leaves.len()-1].path, current, Page { columns: [] }, "", args, queries)?
+}
+
+test "book and page identity ignore only the archive suffix" {
+    assert consecutive(leaf("book_m9_200.json"), leaf("book_m10_300.json"))
+    assert consecutive(leaf("p0000.json"), leaf("p0001.json"))
+    assert !consecutive(leaf("a/m1.json"), leaf("b/m2.json"))
+    assert !consecutive(leaf("m1.json"), leaf("m3.json"))
+    assert !consecutive(leaf("m1_1.json"), leaf("m1_2.json"))
+    assert !consecutive(leaf("a.json"), leaf("b.json"))
+}
+
+test "column layout counts characters and ignores other OCR fields" {
+    let page = std.json.decode<Page>(r#"{"page":5,"columns":[[{"text":"áéà"}],[{"text":"nome","box":[0,1]}]]}"#)?
+    assert body(page) == 1
+}
+
+test "only matches beginning on the current page belong to it" {
+    let queries = Vec.new<Query>()
+    queries.push(compile_query("Albuquerque"))
+    queries.push(compile_query("Manuel Antonio"))
+    let split = search_column("filho de Albu-\nquerque", queries, 1, "m2.json")
+    assert split[0] == "Spelling variant · line 1 → m2.json line 1 · Albu querque"
+    let next = search_column("de\nManuel Antonio", queries, 1, "m2.json")
+    assert next[1].is_empty()
+    let earlier = search_column("Manoel Antonio de\nManuel Antonio", queries, 1, "m2.json")
+    assert !earlier[1].is_empty()
+}
