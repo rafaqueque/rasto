@@ -1,0 +1,16 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/rasto
+
+.tools/
+private/
+archive/
+models/
+*.safetensors
+.DS_Store

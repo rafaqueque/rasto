@@ -1,0 +1,105 @@
+namespace rasto
+
+priv fn letter(c: u32) -> str {
+    if c >= 65 && c <= 90 { return std.text.from_scalar(c + 32) }
+    if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) { return std.text.from_scalar(c) }
+    match c {
+        225 | 224 | 226 | 227 | 228 | 193 | 192 | 194 | 195 | 196 => "a",
+        231 | 199 => "c",
+        233 | 232 | 234 | 235 | 201 | 200 | 202 | 203 => "e",
+        237 | 236 | 238 | 239 | 205 | 204 | 206 | 207 => "i",
+        243 | 242 | 244 | 245 | 246 | 211 | 210 | 212 | 213 | 214 => "o",
+        250 | 249 | 251 | 252 | 218 | 217 | 219 | 220 => "u",
+        241 | 209 => "n",
+        _ => "",
+    }
+}
+
+priv fn words(text: str) -> Vec<str> {
+    let list = Vec.new<str>()
+    let word = ""
+    for c in text.chars() {
+        if c >= 768 && c <= 879 { continue }
+        let ch = letter(c)
+        if !ch.is_empty() { word.push(ch) }
+        else if !word.is_empty() {
+            list.push(move word)
+            word = ""
+        }
+    }
+    if !word.is_empty() { list.push(move word) }
+    list
+}
+
+priv fn fold(word: str) -> str {
+    let s = word.replace("ph","f").replace("th","t").replace("rh","r").replace("ch","c")
+        .replace("y","i").replace("z","s").replace("ct","t").replace("pt","t")
+        .replace("mn","n").replace("k","c").replace("w","v")
+    let result = ""
+    for i in 0..s.len() {
+        if i == 0 || s.byte(i) != s.byte(i-1) { result.push(s[i..i+1]) }
+    }
+    result
+}
+
+priv fn smaller(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+// Levenshtein distance over folded ASCII, keeping just one row.
+priv fn distance(a: str, b: str) -> u64 {
+    let row = Vec.filled<u64>(b.len()+1, 0)
+    for j in 0..row.len() { row[j] = j }
+    for i in 0..a.len() {
+        let diagonal = i
+        row[0] = i+1
+        for j in 0..b.len() {
+            let above = row[j+1]
+            let change = if a.byte(i) == b.byte(j) { diagonal } else { diagonal+1 }
+            row[j+1] = smaller(change, smaller(above, row[j])+1)
+            diagonal = above
+        }
+    }
+    row[b.len()]
+}
+
+priv fn matches(text: str, query: str) -> bool {
+    let parts = words(query)
+    let target = fold(std.text.join(parts, ""))
+    if target.is_empty() { return false }
+    let tokens = words(text)
+    for i in 0..tokens.len() {
+        let joined = ""
+        for j in i..smaller(tokens.len(), i+parts.len()+2) {
+            joined.push(tokens[j])
+            let name = fold(joined)
+            let longest = name.len()+target.len()-smaller(name.len(),target.len())
+            if smaller(name.len(),target.len())*5 < longest*4 { continue }
+            if distance(name,target)*5 <= longest { return true }
+        }
+    }
+    false
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 3 || args[0] != "find" || words(args[1]).is_empty() {
+            std.sys.Stdio.write_err_bytes("Usage: rasto find NAME FILE.txt\n")?
+            fail std.Malformed { at: 0 }
+        }
+        let text = std.sys.Fs.read_text(args[2])?
+        if matches(text,args[1]) { std.sys.Stdio.write_out("Match\n")? }
+        else { std.sys.Stdio.write_out("No match\n")? }
+    }
+}
+
+test "Portuguese spelling" {
+    assert matches("Dona Thereza", "Teresa")
+    assert matches("JOÃO", "Joao")
+    assert matches("Philippe", "Filipe")
+}
+test "line breaks and OCR errors" {
+    assert matches("de Albu-\nquerque", "Albuquerque")
+    assert matches("de Alburquerque", "Albuquerque")
+    assert !matches("Manuel de Carvalho", "Carvalheiro")
+    assert !matches("Maria", "---")
+}

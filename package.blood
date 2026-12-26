@@ -1,0 +1,5 @@
+Package {
+    name: "rasto"
+    version: "0.1.0"
+    entry: "rasto.main"
+}
