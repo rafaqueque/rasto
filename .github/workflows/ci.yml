@@ -14,7 +14,7 @@ jobs:
   guard:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Reject tracked private or generated files
         run: |
           if git ls-files | grep -E '^(private/|archive/|models/|\.tools/|\.blood/|dist/|rasto$)|(^|/)__pycache__/|\.(safetensors|pyc)$'; then
@@ -29,7 +29,7 @@ jobs:
   blood:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Clang
         run: sudo apt-get update && sudo apt-get install -y clang
       - name: Install Blood
@@ -65,8 +65,8 @@ jobs:
   python:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install -r requirements-ocr.txt
@@ -75,6 +75,6 @@ jobs:
   bun:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
       - run: bun build scan.ts --target=bun --outfile=/tmp/scan.js
