@@ -18,11 +18,11 @@ const ext = extname(image);
 if (!(await stat(image)).isFile() || !/^\.(jpe?g|png|tiff?|webp)$/i.test(ext)) {
   throw new Error("Expected a single JPEG, PNG, TIFF or WebP image.");
 }
-const reader = Bun.which(process.env.ASSENTO || "assento");
+const reader = process.env.RASTO_READER ? Bun.which(process.env.RASTO_READER) : undefined;
 const local = join(import.meta.dir, "rasto");
 const rasto = process.env.RASTO || (Bun.which(local) ? local : Bun.which("rasto"));
 if (!reader || !rasto) {
-  throw new Error("Set ASSENTO to the local reader executable and install rasto (or set RASTO).");
+  throw new Error("Set RASTO_READER to the local OCR reader executable and install rasto (or set RASTO).");
 }
 const out = await mkdtemp(join(tmpdir(), "rasto-"));
 try {

@@ -450,7 +450,7 @@ priv fn matches(text: str, query: str) -> bool {
 const VERSION: str = "0.1.0"
 
 priv fn usage() -> str {
-    "Usage:\n  rasto find NAME FILE.txt [--details]\n  rasto batch DIRECTORY NAME [NAME ...]\n  rasto pages DIRECTORY NAME [NAME ...]\n  rasto --help\n  rasto --version\n\nSearch Portuguese transcriptions for names that changed spelling or were misread by OCR.\n\nCommands:\n  find   Search one UTF-8 text file for one name.\n  batch  Search all .txt files under a directory for several names.\n  pages  Search Assento JSON pages under a directory for several names.\n\nOptions:\n  --details  With find, print the matched words and line numbers.\n  --help     Show this help.\n  --version  Show the version.\n"
+    "Usage:\n  rasto find NAME FILE.txt [--details]\n  rasto batch DIRECTORY NAME [NAME ...]\n  rasto pages DIRECTORY NAME [NAME ...]\n  rasto --help\n  rasto --version\n\nSearch Portuguese transcriptions for names that changed spelling or were misread by OCR.\n\nCommands:\n  find   Search one UTF-8 text file for one name.\n  batch  Search all .txt files under a directory for several names.\n  pages  Search structured JSON pages under a directory for several names.\n\nOptions:\n  --details  With find, print the matched words and line numbers.\n  --help     Show this help.\n  --version  Show the version.\n"
 }
 
 priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
