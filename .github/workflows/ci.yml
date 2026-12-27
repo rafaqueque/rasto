@@ -5,7 +5,27 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  BLOOD_VERSION: "0.0.24"
+  BLOOD_INSTALL_COMMIT: dde82c4e636376f0f1210494b7983d23983888a7
+  BLOOD_INSTALL_SHA256: 274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3
+
 jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reject tracked private or generated files
+        run: |
+          if git ls-files | grep -E '^(private/|archive/|models/|\.tools/|\.blood/|dist/|rasto$)|(^|/)__pycache__/|\.(safetensors|pyc)$'; then
+            echo "::error::Tracked private or generated files found"
+            exit 1
+          fi
+          if git ls-files -s | awk '$1 == "120000" { print $4 }' | grep .; then
+            echo "::error::Tracked symlinks found"
+            exit 1
+          fi
+
   blood:
     runs-on: ubuntu-latest
     steps:
@@ -14,13 +34,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y clang
       - name: Install Blood
         run: |
-          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-          sh install.sh
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/${BLOOD_INSTALL_COMMIT}/tools/install/install.sh" -o /tmp/blood-install.sh
+          echo "${BLOOD_INSTALL_SHA256}  /tmp/blood-install.sh" | sha256sum -c -
+          sh /tmp/blood-install.sh --version "${BLOOD_VERSION}"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Install pinned toolchain
-        run: blood toolchain install 0.0.24
-        env:
-          BLOOD_TOOLCHAIN_AUTO: "1"
+      - name: Verify Blood version
+        run: |
+          blood --version
+          blood --version | grep -q " ${BLOOD_VERSION} "
       - name: Check
         run: blood check
         env:

@@ -26,8 +26,9 @@ The release archive also contains the optional OCR scripts and examples.
 Rasto is written in [Blood](https://github.com/anomalyco/blood) and pins version 0.0.24 in `package.blood`. Blood needs Clang 16+ and supports macOS 15+ on Apple Silicon, Linux x86-64/arm64, and experimental Windows 10/11 x86-64.
 
 ```sh
-curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh &&
-  sh install.sh
+curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/dde82c4e636376f0f1210494b7983d23983888a7/tools/install/install.sh -o install.sh
+echo "274a4dcb8b763c0f565110f77aa764f26b1d46dd071cbed569ecf195ede8adb3  install.sh" | shasum -a 256 -c -
+sh install.sh --version 0.0.24
 export PATH="$HOME/.blood/bin:$PATH"
 
 git clone https://github.com/rafaqueque/rasto.git
@@ -38,7 +39,7 @@ blood build --release
 ./rasto --help
 ```
 
-Blood downloads the pinned compiler when missing. In CI or agent environments set `BLOOD_TOOLCHAIN_AUTO=1` to allow that without a prompt. For older CPUs, build with `BLOOD_CPU=generic blood build --release`.
+On Linux, use `sha256sum -c -` instead of `shasum -a 256 -c -` to verify the installer. Blood downloads the pinned compiler when missing. In CI or agent environments set `BLOOD_TOOLCHAIN_AUTO=1` to allow that without a prompt. For older CPUs, build with `BLOOD_CPU=generic blood build --release`.
 
 ## Quick start
 
@@ -96,6 +97,7 @@ Treat matches as leads for manual review. Adjacent words can join across unrelat
 ## Search a collection
 
 ```sh
+mkdir -p private
 ./rasto batch transcripts Teresa Albuquerque "Ana Rita" > private/results.tsv
 ```
 
@@ -106,6 +108,7 @@ Each file is independent. A name split across two files will be missed. This com
 ## Search structured OCR pages
 
 ```sh
+mkdir -p private
 ./rasto pages transcripts Albuquerque "Ana Rita" > private/pages.tsv
 ```
 
@@ -117,10 +120,10 @@ For consecutive pages in the same folder and book, body searches include the fir
 
 ## Search a scan
 
-The optional Bun command uses a local `assento read` installation with Kraken and Fête. Install the reader and its model separately. It also needs Python with Pillow and NumPy:
+The optional Bun command uses a local `assento read` installation with Kraken and Fête. Install the reader and its model separately. It also needs Python with Pillow and NumPy. `scan.ts` runs the `python3` found beside the `assento` executable, so install the dependencies into that environment:
 
 ```sh
-pip install -r requirements-ocr.txt
+/path/to/assento-dir/python3 -m pip install -r requirements-ocr.txt
 ```
 
 Set `ASSENTO` to the reader executable path or put `assento` on `PATH`. Build Rasto first, or set `RASTO` to its path.
@@ -176,7 +179,7 @@ blood build --release
 python3 -B -m unittest test_prepare
 ```
 
-`blood test` covers matching, spelling rules, numeric identifiers, page sequencing, chunk boundaries, malformed pages, parallel ordering and CLI help/version. The Python tests cover image preparation. GitHub Actions runs the Blood tests, builds the binary, smoke-tests the examples, runs the Python tests and checks `scan.ts` with Bun.
+`blood test` covers matching, spelling rules, numeric identifiers, page sequencing, chunk boundaries, malformed pages, parallel ordering and CLI help/version. The Python tests cover image preparation. GitHub Actions rejects tracked private or generated files, runs the Blood tests, builds the binary, smoke-tests the examples, runs the Python tests and checks `scan.ts` with Bun.
 
 Project layout:
 
