@@ -7,6 +7,7 @@
 *.o
 *.obj
 /rasto
+/dist/
 
 .tools/
 private/
@@ -14,3 +15,6 @@ archive/
 models/
 *.safetensors
 .DS_Store
+__pycache__/
+*.pyc
+.venv/

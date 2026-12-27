@@ -19,9 +19,10 @@ if (!(await stat(image)).isFile() || !/^\.(jpe?g|png|tiff?|webp)$/i.test(ext)) {
   throw new Error("Expected a single JPEG, PNG, TIFF or WebP image.");
 }
 const reader = Bun.which(process.env.ASSENTO || "assento");
-const rasto = join(import.meta.dir, "rasto");
-if (!reader || !Bun.which(rasto)) {
-  throw new Error("Build Rasto and set ASSENTO to the local reader executable.");
+const local = join(import.meta.dir, "rasto");
+const rasto = process.env.RASTO || (Bun.which(local) ? local : Bun.which("rasto"));
+if (!reader || !rasto) {
+  throw new Error("Set ASSENTO to the local reader executable and install rasto (or set RASTO).");
 }
 const out = await mkdtemp(join(tmpdir(), "rasto-"));
 try {

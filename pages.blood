@@ -54,17 +54,32 @@ priv fn body(page: Page) -> u64 {
     index
 }
 
-priv fn read_page(path: str) -> Page needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let text = std.sys.Fs.read_text(path)?
-    try { std.json.decode<Page>(text)? } catch {
-        std.json.Bad { at, .. } => {
-            std.sys.Stdio.write_err_bytes("Invalid OCR page $path at byte $at\n")?
-            fail std.Malformed { at }
-        }
+priv struct Read { ok: bool, text: str }
+
+priv fn read_text_soft(path: str) -> Read needs { std.sys.Fs } {
+    try { Read { ok: true, text: std.sys.Fs.read_text(path)? } } catch {
+        _ => Read { ok: false, text: "" }
     }
 }
 
-priv fn report_page(path: str, page: Page, next: Page, continuation: str, args: Vec<str>, queries: Vec<Query>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv struct Decoded { ok: bool, io: bool, page: Page, at: u64 }
+
+priv fn decode_page(text: str) -> Decoded {
+    try { Decoded { ok: true, io: false, page: std.json.decode<Page>(text)?, at: 0 } } catch {
+        std.json.Bad { at, .. } => Decoded { ok: false, io: false, page: Page { columns: [] }, at }
+    }
+}
+
+priv fn load_page(path: str) -> Decoded needs { std.sys.Fs } {
+    let read = read_text_soft(path)
+    if !read.ok { return Decoded { ok: false, io: true, page: Page { columns: [] }, at: 0 } }
+    decode_page(read.text)
+}
+
+
+priv struct Job { path: str, kind: str, text: str, own: u64, continuation: str }
+
+priv fn page_jobs(mut jobs: Vec<Job>, path: str, page: Page, next: Page, continuation: str) {
     let main_col = body(page)
     for i in 0..page.columns.len() {
         let col = page.columns[i]
@@ -76,32 +91,105 @@ priv fn report_page(path: str, page: Page, next: Page, continuation: str, args: 
             for j in 0..smaller(2,after.len()) { lines.push(after[j].text.clone()) }
         }
         let kind = if i == main_col { "body" } else { "margin" }
-        let results = search_column(std.text.join(lines,"\n"), queries, col.len(), continuation)
-        for k in 0..results.len() {
-            if !results[k].is_empty() {
-                std.sys.Stdio.write_out("$path\t${args[k+2]}\t$kind ${i+1}\t${results[k]}\n")?
-            }
-        }
+        jobs.push(Job { path: path.clone(), kind: "$kind ${i+1}", text: std.text.join(lines,"\n"), own: col.len(), continuation: continuation.clone() })
     }
 }
 
-priv fn scan_pages(files: Vec<str>, args: Vec<str>, queries: Vec<Query>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+priv fn leaf_order(a: Leaf, b: Leaf) -> Ordering {
+    if a.book != b.book { a.book.cmp(b.book) }
+    else if a.number != b.number { a.number.cmp(b.number) }
+    else { a.path.cmp(b.path) }
+}
+
+// Collect pages in the same order as the per-folder walk: folders in sorted
+// order, and within each folder by book, page number and path.
+priv fn collect_leaves(dir: str) -> Vec<Leaf> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let leaves = Vec.new<Leaf>()
+    let dirs = Vec.new<str>()
+    let local = Vec.new<Leaf>()
+    for entry in std.sys.Fs.list(dir)? {
+        let path = std.path.join(dir, entry.name)
+        if entry.kind is .Dir { dirs.push(move path) }
+        else if entry.kind is .File && entry.name.ends_with(".json") { local.push(leaf(path)) }
+    }
+    local.sort_by { (a: Leaf, b: Leaf) -> Ordering => leaf_order(a, b) }
+    for l in move local { leaves.push(l) }
+    dirs.sort()
+    for subdir in dirs {
+        let sub = collect_leaves(subdir)?
+        for l in move sub { leaves.push(l) }
+    }
+    leaves
+}
+
+priv struct ChunkResult { out: str, err: u8, at: u64, path: str }
+
+priv fn scan_leaves(leaves: Vec<Leaf>, args: Vec<str>, queries: Vec<Query>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let leaves = leaves
+    if leaves.is_empty() { return }
+    // Bound memory and keep load and search in one parallel pass: each worker
+    // loads a chunk of pages (plus one for a continuation) and searches it.
+    let starts = Vec.new<u64>()
+    let start: u64 = 0
+    while start < leaves.len() {
+        starts.push(start)
+        start = start + 128
+    }
+    let results = std.tasks.par_map_dynamic(starts, 1, |start: u64| -> ChunkResult {
+        let stop = smaller(leaves.len(), start+128)
+        let load_end = smaller(leaves.len(), stop+1)
+        let decoded = Vec.new<Decoded>()
+        for i in start..load_end {
+            let first = load_page(leaves[i].path)
+            if !first.ok && first.io { decoded.push(load_page(leaves[i].path)) }
+            else { decoded.push(first) }
+        }
+        for i in 0..decoded.len() {
+            if !decoded[i].ok {
+                let err: u8 = if decoded[i].io { 1 } else { 2 }
+                return ChunkResult { out: "", err: err, at: decoded[i].at, path: leaves[start+i].path.clone() }
+            }
+        }
+        let jobs = Vec.new<Job>()
+        let none = Page { columns: [] }
+        for i in 0..stop-start {
+            let gi = start+i
+            let link = if gi+1 < leaves.len() && consecutive(leaves[gi], leaves[gi+1]) { leaves[gi+1].path.clone() } else { "" }
+            if i+1 < decoded.len() {
+                page_jobs(mut jobs, leaves[gi].path, decoded[i].page, decoded[i+1].page, link)
+            } else {
+                page_jobs(mut jobs, leaves[gi].path, decoded[i].page, none, "")
+            }
+        }
+        let out = ""
+        for job in move jobs {
+            let found = search_column(job.text, queries, job.own, job.continuation)
+            for k in 0..found.len() {
+                if !found[k].is_empty() {
+                    out.push("${job.path}\t${args[k+2]}\t${job.kind}\t${found[k]}\n")
+                }
+            }
+        }
+        ChunkResult { out: out, err: 0, at: 0, path: "" }
+    })
+    for r in move results {
+        if r.err == 1 {
+            // Re-read to raise the original I/O failure.
+            let _ = std.sys.Fs.read_text(r.path)?
+        } else if r.err == 2 {
+            std.sys.Stdio.write_err_bytes("Invalid OCR page ${r.path} at byte ${r.at}\n")?
+            fail std.Malformed { at: r.at }
+        }
+        if !r.out.is_empty() { std.sys.Stdio.write_out(r.out)? }
+    }
+}
+
+priv fn scan_pages(files: Vec<str>, args: Vec<str>, queries: Vec<Query>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
     if files.is_empty() { return }
     let leaves = Vec.new<Leaf>()
     for path in files { leaves.push(leaf(path)) }
-    leaves.sort_by { (a: Leaf, b: Leaf) -> Ordering =>
-        if a.book != b.book { a.book.cmp(b.book) }
-        else if a.number != b.number { a.number.cmp(b.number) }
-        else { a.path.cmp(b.path) }
-    }
-    let current = read_page(leaves[0].path)?
-    for i in 1..leaves.len() {
-        let next = read_page(leaves[i].path)?
-        let link = if consecutive(leaves[i-1],leaves[i]) { leaves[i].path.clone() } else { "" }
-        report_page(leaves[i-1].path, current, next, link, args, queries)?
-        current = move next
-    }
-    report_page(leaves[leaves.len()-1].path, current, Page { columns: [] }, "", args, queries)?
+    leaves.sort_by { (a: Leaf, b: Leaf) -> Ordering => leaf_order(a, b) }
+    scan_leaves(leaves, args, queries)?
 }
 
 test "book and page identity ignore only the archive suffix" {
@@ -128,4 +216,65 @@ test "only matches beginning on the current page belong to it" {
     assert next[1].is_empty()
     let earlier = search_column("Manoel Antonio de\nManuel Antonio", queries, 1, "m2.json")
     assert !earlier[1].is_empty()
+}
+
+test "scan_pages reads in parallel and keeps page order and continuation" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        std.sys.Fs.write("/book_m1.json", b"{\"columns\":[[{\"text\":\"line one\"},{\"text\":\"de Thereza\"}]]}")?
+        std.sys.Fs.write("/book_m2.json", b"{\"columns\":[[{\"text\":\"Albu\"}]]}")?
+        let files = Vec.new<str>()
+        files.push("/book_m1.json")
+        files.push("/book_m2.json")
+        let args = Vec.new<str>()
+        args.push("pages")
+        args.push("/")
+        args.push("Teresa")
+        let queries = Vec.new<Query>()
+        queries.push(compile_query("Teresa"))
+        scan_pages(files, args, queries)?
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("/book_m1.json\tTeresa\tbody 1\tSpelling variant · line 2 · Thereza")
+    }
+}
+
+test "scan_pages rejects a malformed page" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        std.sys.Fs.write("/book_m1.json", b"{\"columns\":[[{\"text\":\"ok\"}]]}")?
+        std.sys.Fs.write("/book_m2.json", b"{\"columns\":[")?
+        let files = Vec.new<str>()
+        files.push("/book_m1.json")
+        files.push("/book_m2.json")
+        let args = Vec.new<str>()
+        args.push("pages")
+        args.push("/")
+        args.push("ok")
+        let queries = Vec.new<Query>()
+        queries.push(compile_query("ok"))
+        let bad = try { scan_pages(files, args, queries)?; false } catch {
+            std.Malformed { .. } => true,
+            std.sys.IoError { .. } => false,
+        }
+        assert bad
+    }
+}
+
+test "scan_pages keeps a continuation across the chunk boundary" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let files = Vec.new<str>()
+        for i in 1..=257 {
+            let text = if i == 256 { "Albu" } else if i == 257 { "querque" } else { "filler" }
+            let path = "/c_m$i.json"
+            std.sys.write_text(path, "{\"columns\":[[{\"text\":\"$text\"}]]}")?
+            files.push(path)
+        }
+        let args = Vec.new<str>()
+        args.push("pages")
+        args.push("/")
+        args.push("Albuquerque")
+        let queries = Vec.new<Query>()
+        queries.push(compile_query("Albuquerque"))
+        scan_pages(files, args, queries)?
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("/c_m256.json\tAlbuquerque\tbody 1\tSpelling variant · line 1 → /c_m257.json line 1 · Albu querque")
+    }
 }

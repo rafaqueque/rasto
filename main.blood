@@ -1,17 +1,18 @@
 namespace rasto
 
-priv fn letter(c: u32) -> str {
-    if c >= 65 && c <= 90 { return std.text.from_scalar(c + 32) }
-    if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) { return std.text.from_scalar(c) }
+// ASCII folded byte for a scalar, or 0 when the scalar is not a word letter.
+priv fn letter(c: u32) -> u8 {
+    if c >= 65 && c <= 90 { return std.u32.to_u8(c + 32) }
+    if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) { return std.u32.to_u8(c) }
     match c {
-        225 | 224 | 226 | 227 | 228 | 193 | 192 | 194 | 195 | 196 => "a",
-        231 | 199 => "c",
-        233 | 232 | 234 | 235 | 201 | 200 | 202 | 203 => "e",
-        237 | 236 | 238 | 239 | 205 | 204 | 206 | 207 => "i",
-        243 | 242 | 244 | 245 | 246 | 211 | 210 | 212 | 213 | 214 => "o",
-        250 | 249 | 251 | 252 | 218 | 217 | 219 | 220 => "u",
-        241 | 209 => "n",
-        _ => "",
+        225 | 224 | 226 | 227 | 228 | 193 | 192 | 194 | 195 | 196 => 97,
+        231 | 199 => 99,
+        233 | 232 | 234 | 235 | 201 | 200 | 202 | 203 => 101,
+        237 | 236 | 238 | 239 | 205 | 204 | 206 | 207 => 105,
+        243 | 242 | 244 | 245 | 246 | 211 | 210 | 212 | 213 | 214 => 111,
+        250 | 249 | 251 | 252 | 218 | 217 | 219 | 220 => 117,
+        241 | 209 => 110,
+        _ => 0,
     }
 }
 
@@ -24,9 +25,9 @@ priv fn words(text: str) -> Vec<Word> {
     let line: u64 = 1
     for c in text.chars() {
         let ch = letter(c)
-        if !ch.is_empty() || (c >= 768 && c <= 879 && !key.is_empty()) {
-            key.push(ch)
-            original.push(std.text.from_scalar(c))
+        if ch != 0 || (c >= 768 && c <= 879 && !key.is_empty()) {
+            if ch != 0 { key.push_byte(ch) }
+            original.push_char(c)
         } else if !key.is_empty() {
             list.push(Word { key: move key, original: move original, line })
             key = ""
@@ -38,36 +39,185 @@ priv fn words(text: str) -> Vec<Word> {
     list
 }
 
-priv fn fold(word: str) -> str {
-    let s = word.replace("ph","f").replace("th","t").replace("rh","r").replace("ch","c")
-        .replace("y","i").replace("z","s").replace("ct","t").replace("pt","t")
-        .replace("mn","n").replace("k","c").replace("w","v")
-    let result = ""
-    for i in 0..s.len() {
-        if i == 0 || s.byte(i) != s.byte(i-1) { result.push(s[i..i+1]) }
+priv struct Folder { result: str, last: u8, has: bool, p1: u8, h1: bool, p2: u8, h2: bool }
+
+@inline(always)
+priv fn emit(mut f: Folder, c: u8) {
+    let p = c
+    if p == 107 { p = 99 } else if p == 119 { p = 118 }
+    if !f.has {
+        f.last = p
+        f.has = true
+    } else if f.last != p {
+        f.result.push_byte(f.last)
+        f.last = p
     }
-    result
+}
+
+@inline(always)
+priv fn feed2(mut f: Folder, c: u8) {
+    if f.h2 {
+        if f.p2 == 112 && c == 116 {
+            emit(mut f, 116)
+            f.h2 = false
+        } else {
+            emit(mut f, f.p2)
+            f.p2 = c
+        }
+    } else {
+        f.p2 = c
+        f.h2 = true
+    }
+}
+
+@inline(always)
+priv fn feed1(mut f: Folder, c: u8) {
+    if f.h1 {
+        if f.p1 == 99 && c == 116 {
+            feed2(mut f, 116)
+            f.h1 = false
+        } else {
+            feed2(mut f, f.p1)
+            f.p1 = c
+        }
+    } else {
+        f.p1 = c
+        f.h1 = true
+    }
+}
+
+// Single pass equivalent to the historical spelling replacements followed by
+// collapsing repeated letters: ph->f, th->t, rh->r, ch->c, x->c, y->i, z->s,
+// g->j before e/i, mn->n, ct->t, pt->t, k->c, w->v. Older spellings in -am
+// become -ao for words of six or more letters (Fernam, Sebastiam, Estevam),
+// and short oam words map to oao (Joam).
+// Writes into f.result, reusing its capacity; the last emitted byte is held
+// back so the final -am replacement needs no extra allocation.
+priv fn fold_into(mut f: Folder, word: str) {
+    std.text.clear(mut f.result)
+    f.has = false
+    f.h1 = false
+    f.h2 = false
+    let wb: [u8] = word
+    let i: u64 = 0
+    let n = word.len()
+    while i < n {
+        let c = wb[i]
+        let next: u8 = if i+1 < n { wb[i+1] } else { 0 }
+        let out = c
+        let step: u64 = 1
+        if next == 104 {
+            if c == 112 { out = 102; step = 2 }
+            else if c == 116 { out = 116; step = 2 }
+            else if c == 114 { out = 114; step = 2 }
+            else if c == 99 { out = 99; step = 2 }
+        }
+        if step == 1 && c == 109 && next == 110 {
+            out = 110
+            step = 2
+        }
+        i = i + step
+        if out == 120 { out = 99 }
+        else if out == 121 { out = 105 }
+        else if out == 122 { out = 115 }
+        else if out == 103 && (next == 101 || next == 105 || next == 121) { out = 106 }
+        feed1(mut f, out)
+    }
+    if f.h1 { feed2(mut f, f.p1) }
+    if f.h2 { emit(mut f, f.p2) }
+    if f.has {
+        let rlen = f.result.len()
+        let out = f.last
+        if f.last == 109 && rlen >= 1 && f.result.byte(rlen-1) == 97 {
+            if rlen+1 >= 6 || (rlen >= 2 && f.result.byte(rlen-2) == 111) {
+                out = 111
+            }
+        }
+        f.result.push_byte(out)
+    }
+}
+
+priv fn fold(word: str) -> str {
+    let f = Folder { result: std.text.with_capacity(word.len()), last: 0, has: false, p1: 0, h1: false, p2: 0, h2: false }
+    fold_into(mut f, word)
+    f.result
 }
 
 priv fn smaller(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
 
-// Once every prefix exceeds the edit budget, no suffix can rescue this span.
+// Banded edit distance: only cells within `limit` of the diagonal can matter.
+// Values above the limit are capped at limit+1.
 priv fn distance(a: str, b: str, limit: u64, mut row: Vec<u64>) -> u64 {
-    for j in 0..=b.len() { row[j] = j }
-    for i in 0..a.len() {
-        let diagonal = i
-        row[0] = i+1
-        let minimum = i+1
-        for j in 0..b.len() {
-            let above = row[j+1]
-            let change = if a.byte(i) == b.byte(j) { diagonal } else { diagonal+1 }
-            row[j+1] = smaller(change, smaller(above, row[j])+1)
-            minimum = smaller(minimum, row[j+1])
+    let ab: [u8] = a
+    let bb: [u8] = b
+    let la = a.len()
+    let lb = b.len()
+    let diff = if la > lb { la-lb } else { lb-la }
+    if diff > limit { return limit+1 }
+    let cap = limit+1
+    let hi0 = smaller(lb, limit)
+    for j in 0..=hi0 { row[j] = j }
+    let prev_hi = hi0
+    let i: u64 = 1
+    while i <= la {
+        let lo = if i > limit { i-limit } else { 0 }
+        let hi = smaller(lb, i+limit)
+        let minimum = cap
+        let diagonal = if lo > 0 { row[lo-1] } else { 0 }
+        let left = cap
+        let j = lo
+        while j <= hi {
+            let above = if j <= prev_hi { row[j] } else { cap }
+            let v = cap
+            if j == 0 {
+                if i <= limit { v = i } else { v = cap }
+            } else {
+                let change = if ab[i-1] == bb[j-1] { diagonal } else { diagonal+1 }
+                let ins = left+1
+                let dele = above+1
+                let best = smaller(change, smaller(ins, dele))
+                v = if best > cap { cap } else { best }
+            }
+            row[j] = v
+            if v < minimum { minimum = v }
             diagonal = above
+            left = v
+            j = j + 1
         }
-        if minimum > limit { return limit+1 }
+        if minimum >= cap { return cap }
+        prev_hi = hi
+        i = i + 1
     }
-    row[b.len()]
+    if row[lb] <= limit { row[lb] } else { cap }
+}
+
+// Bit-parallel (Myers) edit distance for a query of up to 63 bytes.
+// peq[c] has bit j set when target[j] is byte c.
+priv fn distance_bits(a: str, m: u64, peq: Vec<u64>, limit: u64) -> u64 {
+    let la = a.len()
+    let diff = if la > m { la-m } else { m-la }
+    if diff > limit { return limit+1 }
+    let mask: u64 = (1u64 << m) - 1
+    let high: u64 = 1u64 << (m-1)
+    let ab: [u8] = a
+    let pv = mask
+    let mv: u64 = 0
+    let score = m
+    for i in 0..la {
+        let c = ab[i]
+        let eq: u64 = if c < 128 { peq[c] } else { 0 }
+        let xv = eq | mv
+        let xh = ((((eq & pv) + pv) ^ pv) | eq) & mask
+        let ph = (mv | (mask ^ (xh | pv))) & mask
+        let mh = pv & xh
+        if (ph & high) != 0 { score = score + 1 }
+        if (mh & high) != 0 { score = score - 1 }
+        let ph2 = ((ph << 1) | 1) & mask
+        let mh2 = (mh << 1) & mask
+        pv = (mh2 | (mask ^ (xv | ph2))) & mask
+        mv = ph2 & xv
+    }
+    if score > limit { limit+1 } else { score }
 }
 
 priv fn contains_digit(text: str) -> bool {
@@ -89,13 +239,49 @@ priv fn describe(tokens: Vec<Word>, first: u64, last: u64, label: str, own: u64,
     "$label · $where · $found"
 }
 
-priv struct Query { parts: Vec<Word>, target: str, numeric: bool }
+// Old orthography wrote initial I for J before a vowel (Ioam, Iose, Iulia) and
+// initial U for V (Uaz, Uieira, Uossa). Push a token key with those historical
+// spellings normalized.
+priv fn push_key(mut out: str, key: str) {
+    let n = key.len()
+    if n >= 2 {
+        let kb: [u8] = key
+        let k0 = kb[0]
+        if k0 == 105 || k0 == 121 {
+            let b = kb[1]
+            if b == 97 || b == 101 || b == 111 || b == 117 {
+                out.push("j")
+                out.push(key[1..])
+                return
+            }
+        } else if k0 == 117 {
+            let b = kb[1]
+            if b == 97 || b == 101 || b == 105 || b == 111 || b == 117 {
+                out.push("v")
+                out.push(key[1..])
+                return
+            }
+        }
+    }
+    out.push(key)
+}
+
+priv struct Query { parts: Vec<Word>, target: str, numeric: bool, peq: Vec<u64> }
 
 priv fn compile_query(text: str) -> Query {
     let parts = words(text)
     let key = ""
-    for part in parts { key.push(part.key) }
-    Query { parts: move parts, target: fold(key), numeric: contains_digit(text) }
+    for part in parts { push_key(mut key, part.key) }
+    let target = fold(key)
+    let peq = Vec.filled<u64>(128, 0)
+    let m = target.len()
+    if m <= 63 {
+        for j in 0..m {
+            let b = target.byte(j)
+            if b < 128 { peq[b] = peq[b] | (1u64 << j) }
+        }
+    }
+    Query { parts: move parts, target: move target, numeric: contains_digit(text), peq: move peq }
 }
 
 @derive(Copy)
@@ -110,15 +296,18 @@ priv fn same_tokens(tokens: Vec<Word>, first: u64, parts: Vec<Word>) -> bool {
 
 // A trailing word on this page can turn a next-page name into a weaker
 // fuzzy duplicate. Prefer the shorter reading when it is at least as good.
-priv fn belongs_to_next(tokens: Vec<Word>, last: u64, own: u64, target: str, errors: u64, width: u64, mut row: Vec<u64>) -> bool {
+priv fn belongs_to_next(tokens: Vec<Word>, last: u64, own: u64, target: str, errors: u64, width: u64, wide: bool, mut row: Vec<u64>) -> bool {
     let suffix = ""
     for offset in 0..=last {
         let word = tokens[last-offset]
         if word.line <= own { break }
-        suffix = "${word.key}$suffix"
+        let piece = ""
+        push_key(mut piece, word.key)
+        suffix = "$piece$suffix"
         let name = fold(suffix)
         let longest = name.len()+target.len()-smaller(name.len(),target.len())
-        if distance(name, target, longest/5, mut row)*width <= errors*longest { return true }
+        let limit = if wide { longest*23/100 } else { longest/5 }
+        if distance(name, target, limit, mut row)*width <= errors*longest { return true }
     }
     false
 }
@@ -139,14 +328,18 @@ priv fn search_column(text: str, queries: Vec<Query>, own: u64, continuation: st
         if q.parts.len()+2 > span { span = q.parts.len()+2 }
     }
     let row = Vec.filled<u64>(max_width+1, 0)
+    let scratch = Folder { result: std.text.with_capacity(64), last: 0, has: false, p1: 0, h1: false, p2: 0, h2: false }
+    let joined = std.text.with_capacity(32)
     let remaining = queries.len()
     for i in 0..tokens.len() {
         if tokens[i].line > own || remaining == 0 { break }
-        let joined = ""
+        std.text.clear(mut joined)
+        let joined_len: u64 = 0
         for j in i..smaller(tokens.len(), i+span) {
-            joined.push(tokens[j].key)
-            let name = fold(joined)
+            push_key(mut joined, tokens[j].key)
+            joined_len = joined_len + tokens[j].key.len()
             let count = j-i+1
+            let folded = false
             for k in 0..queries.len() {
                 let prior = best[k]
                 if prior.exact { continue }
@@ -160,12 +353,34 @@ priv fn search_column(text: str, queries: Vec<Query>, own: u64, continuation: st
                 // Identifiers require exact tokens. A perfect folded score can only
                 // be improved by an exact token match.
                 if q.numeric || prior.errors == 0 { continue }
-                let short = smaller(name.len(), q.target.len())
-                let longest = name.len()+q.target.len()-short
-                if short*5 < longest*4 { continue }
-                let edits = distance(name, q.target, longest/5, mut row)
-                if edits*5 <= longest && (prior.width == 0 || edits*prior.width < prior.errors*longest) {
-                    if tokens[j].line > own && belongs_to_next(tokens, j, own, q.target, edits, longest, mut row) {
+                // A single long word (8+ letters) uses a 77% threshold so two
+                // edits are allowed. Shorter words and phrases keep 80% because
+                // an extra edit there would admit too much noise.
+                let wide = q.parts.len() == 1 && q.target.len() >= 8
+                // Folding never lengthens a word, so a span shorter than the
+                // folded budget cannot match this query.
+                if wide {
+                    if joined_len*100 < q.target.len()*77 { continue }
+                } else {
+                    if joined_len*5 < q.target.len()*4 { continue }
+                }
+                if !folded { fold_into(mut scratch, joined); folded = true }
+                let short = smaller(scratch.result.len(), q.target.len())
+                let longest = scratch.result.len()+q.target.len()-short
+                if wide {
+                    if short*100 < longest*77 { continue }
+                } else {
+                    if short*5 < longest*4 { continue }
+                }
+                let limit = if wide { longest*23/100 } else { longest/5 }
+                let edits = if q.target.len() <= 63 {
+                    distance_bits(scratch.result, q.target.len(), q.peq, limit)
+                } else {
+                    distance(scratch.result, q.target, limit, mut row)
+                }
+                let pass = if wide { edits*100 <= longest*23 } else { edits*5 <= longest }
+                if pass && (prior.width == 0 || edits*prior.width < prior.errors*longest) {
+                    if tokens[j].line > own && belongs_to_next(tokens, j, own, q.target, edits, longest, wide, mut row) {
                         continue
                     }
                     best[k] = Best { first: i, last: j, errors: edits, width: longest, exact: false }
@@ -192,30 +407,37 @@ priv fn search(text: str, query: str) -> str {
     search_page(text, queries)[0].clone()
 }
 
-priv fn scan_dir(dir: str, args: Vec<str>, queries: Vec<Query>) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let structured = args[0] == "pages"
-    let suffix = if structured { ".json" } else { ".txt" }
+priv struct FileHits { ok: bool, hits: Vec<str> }
+
+priv fn search_file(path: str, queries: Vec<Query>) -> FileHits needs { std.sys.Fs } {
+    try {
+        FileHits { ok: true, hits: search_page(std.sys.Fs.read_text(path)?, queries) }
+    } catch {
+        _ => FileHits { ok: false, hits: Vec.new<str>() }
+    }
+}
+
+priv fn scan_dir(dir: str, args: Vec<str>, queries: Vec<Query>) -> u64 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
     let files = Vec.new<str>()
     let dirs = Vec.new<str>()
     for entry in std.sys.Fs.list(dir)? {
         let path = std.path.join(dir, entry.name)
         if entry.kind is .Dir { dirs.push(move path) }
-        else if entry.kind is .File && entry.name.ends_with(suffix) { files.push(move path) }
+        else if entry.kind is .File && entry.name.ends_with(".txt") { files.push(move path) }
     }
     dirs.sort()
-    if structured {
-        scan_pages(files, args, queries)?
-    } else {
-        files.sort()
-        for path in files {
-            let results = search_page(std.sys.Fs.read_text(path)?, queries)
-            for k in 0..results.len() {
-                if !results[k].is_empty() {
-                    std.sys.Stdio.write_out("$path\t${args[k+2]}\t${results[k]}\n")?
-                }
+    files.sort()
+    let hits = std.tasks.par_map_dynamic(files, 1, |path: str| -> FileHits { search_file(path, queries) })
+    let out = ""
+    for i in 0..files.len() {
+        let results = if hits[i].ok { hits[i].hits.clone() } else { search_page(std.sys.Fs.read_text(files[i])?, queries) }
+        for k in 0..results.len() {
+            if !results[k].is_empty() {
+                out.push("${files[i]}\t${args[k+2]}\t${results[k]}\n")
             }
         }
     }
+    if !out.is_empty() { std.sys.Stdio.write_out(out)? }
     let total = files.len()
     for subdir in dirs { total = total + scan_dir(subdir, args, queries)? }
     total
@@ -225,32 +447,74 @@ priv fn matches(text: str, query: str) -> bool {
     !search(text, query).is_empty()
 }
 
-pub fn main() fails { std.sys.IoError, std.Malformed } {
-    provide { std.sys.Host } {
-        let args = std.os.args()
-        if args.len() >= 3 && (args[0] == "batch" || args[0] == "pages") {
-            let queries = Vec.new<Query>()
-            for i in 2..args.len() {
-                let q = compile_query(args[i])
-                if q.parts.is_empty() {
-                    std.sys.Stdio.write_err_bytes("Enter a searchable name or number.\n")?
-                    fail std.Malformed { at: i }
-                }
-                queries.push(move q)
+const VERSION: str = "0.1.0"
+
+priv fn usage() -> str {
+    "Usage:\n  rasto find NAME FILE.txt [--details]\n  rasto batch DIRECTORY NAME [NAME ...]\n  rasto pages DIRECTORY NAME [NAME ...]\n  rasto --help\n  rasto --version\n\nSearch Portuguese transcriptions for names that changed spelling or were misread by OCR.\n\nCommands:\n  find   Search one UTF-8 text file for one name.\n  batch  Search all .txt files under a directory for several names.\n  pages  Search Assento JSON pages under a directory for several names.\n\nOptions:\n  --details  With find, print the matched words and line numbers.\n  --help     Show this help.\n  --version  Show the version.\n"
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    if args.is_empty() {
+        std.sys.Stdio.write_err_bytes(usage())?
+        return 2
+    }
+    let cmd = args[0]
+    if cmd == "--help" || cmd == "-h" || cmd == "help" {
+        std.sys.Stdio.write_out(usage())?
+        return 0
+    }
+    if cmd == "--version" || cmd == "-V" {
+        std.sys.Stdio.write_out("rasto $VERSION\n")?
+        return 0
+    }
+    if (cmd == "batch" || cmd == "pages") && args.len() >= 3 {
+        let queries = Vec.new<Query>()
+        for i in 2..args.len() {
+            let q = compile_query(args[i])
+            if q.parts.is_empty() {
+                std.sys.Stdio.write_err_bytes("rasto: enter a searchable name or number.\n")?
+                return 2
             }
-            let total = scan_dir(args[1], args, queries)?
-            std.sys.Stdio.write_err_bytes("$total transcripts searched\n")?
-            return
+            queries.push(move q)
         }
+        let total = if cmd == "pages" {
+            let leaves = collect_leaves(args[1])?
+            scan_leaves(leaves, args, queries)?
+            leaves.len()
+        } else {
+            scan_dir(args[1], args, queries)?
+        }
+        std.sys.Stdio.write_err_bytes("$total transcripts searched\n")?
+        return 0
+    }
+    if cmd == "find" && args.len() >= 3 {
         let details = args.len() == 4 && args[3] == "--details"
-        if (!details && args.len() != 3) || args[0] != "find" || words(args[1]).is_empty() {
-            std.sys.Stdio.write_err_bytes("Usage: rasto find NAME FILE.txt [--details]\n       rasto batch|pages DIRECTORY NAME [NAME ...]\n")?
-            fail std.Malformed { at: 0 }
+        if args.len() > 4 || (args.len() == 4 && !details) || words(args[1]).is_empty() {
+            std.sys.Stdio.write_err_bytes(usage())?
+            return 2
         }
         let text = std.sys.Fs.read_text(args[2])?
         let hit = search(text,args[1])
         let result = if hit.is_empty() { "No match" } else if details { hit } else { "Match" }
         std.sys.Stdio.write_out("$result\n")?
+        return 0
+    }
+    std.sys.Stdio.write_err_bytes(usage())?
+    2
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try { run(std.os.args())? } catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("rasto: cannot read $path")
+                1
+            },
+            std.Malformed { at } => {
+                std.sys.Stdio.eprintln("rasto: invalid input at byte $at")
+                1
+            },
+        }
     }
 }
 
@@ -310,4 +574,93 @@ test "edit budget retains boundary matches across different query lengths" {
     assert !matches("Marto", "Maria")
     assert matches("abcdeFGHXY", "abcdefghij")
     assert !matches("abcdexyzzz", "abcdefghij")
+}
+
+test "fold applies spelling rules in order and collapses repeats" {
+    assert fold("philippe") == "filipe"
+    assert fold("thereza") == "teresa"
+    assert fold("pct") == "t"
+    assert fold("cht") == "t"
+    assert fold("kt") == "ct"
+    assert fold("mmn") == "mn"
+    assert fold("cct") == "ct"
+    assert fold("zz") == "s"
+    assert fold("roxa") == fold("rocha")
+    assert fold("geraldo") == fold("jeraldo")
+    assert fold("joam") == fold("joao")
+    assert fold("joram") != fold("joao")
+    assert fold("fernam") == fold("fernao")
+    assert fold("sebastiam") == fold("sebastiao")
+    assert fold("estevam") == fold("estevao")
+    assert matches("Joam", "Joao")
+    assert matches("Fernam", "Fernão")
+    assert matches("Sebastiam", "Sebastião")
+    assert matches("Estevam", "Estêvão")
+    assert matches("Roxa", "Rocha")
+    assert matches("Xisto", "Sisto")
+}
+
+test "initial I for J before a vowel is a spelling variant" {
+    assert words("Ioão")[0].key == "ioao"
+    assert words("Igreja")[0].key == "igreja"
+    assert search("Iosé", "José") == "Spelling variant · line 1 · Iosé"
+    assert search("Ioão", "João") == "Spelling variant · line 1 · Ioão"
+    assert search("Iulia", "Júlia") == "Spelling variant · line 1 · Iulia"
+    assert search("Ioaquim", "Joaquim") == "Spelling variant · line 1 · Ioaquim"
+    assert search("José", "José") == "Token match · line 1 · José"
+    assert search("Isabel", "Isabel") == "Token match · line 1 · Isabel"
+    assert search("Uaz", "Vaz") == "Spelling variant · line 1 · Uaz"
+    assert search("Uieira", "Vieira") == "Spelling variant · line 1 · Uieira"
+    assert words("Uaz")[0].key == "uaz"
+    assert search("Yose", "José") == "Spelling variant · line 1 · Yose"
+    assert search("Yoão", "João") == "Spelling variant · line 1 · Yoão"
+    assert words("Yose")[0].key == "yose"
+}
+
+test "single-word names allow 77 percent while phrases stay at 80" {
+    assert search("Domingues", "Domingos") == "Possible match (77%) · line 1 · Domingues"
+    assert search("Fran4isca", "Francisco") == "Possible match (77%) · line 1 · Fran4isca"
+    assert !matches("Maria da Conceição", "Eulália da Conceição")
+}
+
+test "banded edit distance matches plain Levenshtein within the limit" {
+    let row = Vec.filled<u64>(16, 0)
+    assert distance("ac", "c", 1, mut row) == 1
+    assert distance("b", "b", 0, mut row) == 0
+    assert distance("abc", "abc", 0, mut row) == 0
+    assert distance("abcd", "abxd", 1, mut row) == 1
+    assert distance("abc", "xyz", 1, mut row) == 2
+    assert distance("kitten", "sitting", 3, mut row) == 3
+    assert distance("abc", "", 2, mut row) == 3
+    assert distance("", "abc", 2, mut row) == 3
+    assert distance("abcdef", "abcxef", 1, mut row) == 1
+    assert distance("abcdef", "abxyef", 1, mut row) == 2
+}
+
+test "bit-parallel distance agrees with banded distance" {
+    let q = compile_query("Domingos")
+    let row = Vec.filled<u64>(16, 0)
+    assert distance_bits("domingues", q.target.len(), q.peq, 2) == 2
+    assert distance_bits("domingos", q.target.len(), q.peq, 2) == 0
+    assert distance_bits("domingo", q.target.len(), q.peq, 2) == 1
+    assert distance_bits("xyz", q.target.len(), q.peq, 2) == 3
+    assert distance_bits("", q.target.len(), q.peq, 2) == 3
+    let q2 = compile_query("Maria")
+    assert distance_bits("maria", q2.target.len(), q2.peq, 2) == 0
+    assert distance_bits("marta", q2.target.len(), q2.peq, 2) == 1
+    assert distance_bits("xyz", q2.target.len(), q2.peq, 2) == 3
+}
+
+test "command line prints help and version" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        assert run(["--version"])? == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "rasto $VERSION\n"
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        assert run(["--help"])? == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("rasto pages DIRECTORY")
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic } {
+        assert run([])? == 2
+    }
 }

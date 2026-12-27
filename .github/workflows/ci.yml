@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  blood:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install pinned toolchain
+        run: blood toolchain install 0.0.24
+        env:
+          BLOOD_TOOLCHAIN_AUTO: "1"
+      - name: Check
+        run: blood check
+        env:
+          BLOOD_TOOLCHAIN_AUTO: "1"
+      - name: Test
+        run: blood test
+        env:
+          BLOOD_TOOLCHAIN_AUTO: "1"
+      - name: Build release binary
+        run: blood build --release
+        env:
+          BLOOD_TOOLCHAIN_AUTO: "1"
+      - name: Smoke test examples
+        run: |
+          test "$(./rasto find Teresa examples/sample.txt)" = "Match"
+          test "$(./rasto find Albuquerque examples/sample.txt)" = "Match"
+          test "$(./rasto find Carvalho examples/sample.txt)" = "No match"
+          ./rasto pages examples/pages Teresa Albuquerque "Ana Rita"
+          ./rasto --version
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-ocr.txt
+      - run: python3 -B -m unittest test_prepare
+
+  bun:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun build scan.ts --target=bun --outfile=/tmp/scan.js

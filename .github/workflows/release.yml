@@ -1,0 +1,49 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Clang
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          sh install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install pinned toolchain
+        run: blood toolchain install 0.0.24
+        env:
+          BLOOD_TOOLCHAIN_AUTO: "1"
+      - name: Build
+        run: blood build --release -o rasto
+        env:
+          BLOOD_TOOLCHAIN_AUTO: "1"
+          BLOOD_CPU: generic
+      - name: Package
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
+          dir="rasto-${tag}-${platform}"
+          mkdir -p "$dir/examples"
+          cp rasto README.md LICENSE requirements-ocr.txt scan.ts prepare.py test_prepare.py "$dir/"
+          cp -R examples/. "$dir/examples/"
+          tar -czf "${dir}.tar.gz" "$dir"
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: rasto-*.tar.gz
