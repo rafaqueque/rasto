@@ -17,6 +17,16 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual(result.getpixel((1, 1)), (255, 255, 255))
         self.assertEqual(image.getpixel((3, 2)), (0, 0, 0))
 
+    def test_rotate_clockwise_before_crop(self):
+        image = Image.new("RGB", (5, 3), "white")
+        image.putpixel((0, 0), (0, 0, 0))
+        result = prepare(image, rotate=90)
+        self.assertEqual(result.size, (3, 5))
+        self.assertEqual(result.getpixel((2, 0)), (0, 0, 0))
+        self.assertEqual(prepare(image, rotate=180).size, image.size)
+        with self.assertRaises(ValueError):
+            prepare(image, rotate=45)
+
     def test_invalid_bounds(self):
         image = Image.new("RGB", (7, 6))
         for crop in ("", "1,2,3", "-1,1,3,4", "1,2,8,4", "0,0,2,7", "1,1,1,3", "1,3,2,1"):

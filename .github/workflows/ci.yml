@@ -60,6 +60,9 @@ jobs:
           test "$(./rasto find Albuquerque examples/sample.txt)" = "Match"
           test "$(./rasto find Carvalho examples/sample.txt)" = "No match"
           ./rasto pages examples/pages Teresa Albuquerque "Ana Rita"
+          ./rasto find Joam examples/spellings.txt
+          ./rasto pages examples/chain Albuquerque
+          ./rasto pages examples/damaged Teresa
           ./rasto --version
 
   python:

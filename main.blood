@@ -1,9 +1,10 @@
 namespace rasto
 
 // ASCII folded byte for a scalar, or 0 when the scalar is not a word letter.
+@inline(always)
 priv fn letter(c: u32) -> u8 {
-    if c >= 65 && c <= 90 { return std.u32.to_u8(c + 32) }
     if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) { return std.u32.to_u8(c) }
+    if c >= 65 && c <= 90 { return std.u32.to_u8(c + 32) }
     match c {
         225 | 224 | 226 | 227 | 228 | 193 | 192 | 194 | 195 | 196 => 97,
         231 | 199 => 99,
@@ -16,30 +17,122 @@ priv fn letter(c: u32) -> u8 {
     }
 }
 
-priv struct Word { key: str, original: str, line: u64 }
+// Old orthography wrote initial I for J before a vowel (Ioam, Iose, Iulia) and
+// initial U for V (Uaz, Uieira, Uossa). Push a token key with those historical
+// spellings normalized.
+priv fn push_key(mut out: str, key: str) {
+    let n = key.len()
+    if n >= 2 {
+        let kb: [u8] = key
+        let k0 = kb[0]
+        if k0 == 105 || k0 == 121 {
+            let b = kb[1]
+            if b == 97 || b == 101 || b == 111 || b == 117 {
+                out.push("j")
+                out.push(key[1..])
+                return
+            }
+        } else if k0 == 117 {
+            let b = kb[1]
+            if b == 97 || b == 101 || b == 105 || b == 111 || b == 117 {
+                out.push("v")
+                out.push(key[1..])
+                return
+            }
+        }
+    }
+    out.push(key)
+}
+
+priv struct Word { key: str, start: u64, end: u64, line: u64, n0: u8 }
+
+// Initial byte after the historical I/Y→J and U→V spelling rule.
+@inline(always)
+priv fn norm_first(key: str) -> u8 {
+    let n = key.len()
+    if n >= 2 {
+        let kb: [u8] = key
+        let k0 = kb[0]
+        let b = kb[1]
+        if (k0 == 105 || k0 == 121) && (b == 97 || b == 101 || b == 111 || b == 117) { return 106 }
+        if k0 == 117 && (b == 97 || b == 101 || b == 105 || b == 111 || b == 117) { return 118 }
+        return k0
+    }
+    if n == 1 { key.byte(0) } else { 0 }
+}
+
+priv fn push_word(mut list: Vec<Word>, move key: str, start: u64, end: u64, line: u64) {
+    let n0 = norm_first(key)
+    list.push(Word { key: move key, start, end, line, n0 })
+}
 
 priv fn words(text: str) -> Vec<Word> {
     let list = Vec.new<Word>()
     let key = ""
-    let original = ""
     let line: u64 = 1
-    for c in text.chars() {
-        let ch = letter(c)
+    let pos: u64 = 0
+    let start: u64 = 0
+    let end: u64 = 0
+    let raw: [u8] = text
+    let n = text.len()
+    while pos < n {
+        let b = raw[pos]
+        let c: u32 = b.to_u32()
+        let clen: u64 = 1
+        if b >= 128 {
+            let b0 = b.to_u32()
+            if b < 224 {
+                c = ((b0 & 31) << 6) | (raw[pos+1].to_u32() & 63)
+                clen = 2
+            } else if b < 240 {
+                c = ((b0 & 15) << 12) | ((raw[pos+1].to_u32() & 63) << 6) | (raw[pos+2].to_u32() & 63)
+                clen = 3
+            } else {
+                c = ((b0 & 7) << 18) | ((raw[pos+1].to_u32() & 63) << 12) | ((raw[pos+2].to_u32() & 63) << 6) | (raw[pos+3].to_u32() & 63)
+                clen = 4
+            }
+        }
+        let ch = if b < 128 { LETTER[b] } else { letter(c) }
         if ch != 0 || (c >= 768 && c <= 879 && !key.is_empty()) {
-            if ch != 0 { key.push_byte(ch) }
-            original.push_char(c)
+            if ch != 0 {
+                if key.is_empty() { start = pos }
+                key.push_byte(ch)
+            }
+            end = pos + clen
         } else if !key.is_empty() {
-            list.push(Word { key: move key, original: move original, line })
+            push_word(mut list, move key, start, end, line)
             key = ""
-            original = ""
         }
         if c == 10 { line = line + 1 }
+        pos = pos + clen
     }
-    if !key.is_empty() { list.push(Word { key: move key, original: move original, line }) }
+    if !key.is_empty() { push_word(mut list, move key, start, end, line) }
     list
 }
 
-priv struct Folder { result: str, last: u8, has: bool, p1: u8, h1: bool, p2: u8, h2: bool }
+
+
+priv struct Folder { result: str, last: u8, has: bool, p1: u8, h1: bool, p2: u8, h2: bool, mask: u64, rp: u8, rh: bool }
+
+const LETTER: [u8; 128] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 0, 0, 0, 0, 0, 0, 0, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 0, 0, 0, 0, 0, 0, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 0, 0, 0, 0, 0]
+
+const FOLD_MAP: [u8; 128] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 99, 105, 115, 123, 124, 125, 126, 127]
+
+@inline(always)
+priv fn mask_bit(c: u8) -> u64 {
+    if c >= 97 && c <= 122 { 1u64 << (c-97) }
+    else if c >= 48 && c <= 57 { 1u64 << (c-22) }
+    else { 1u64 << 36 }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn popcount(x: u64) -> u64 {
+    let v = x - ((x >> 1) & 0x5555555555555555)
+    v = (v & 0x3333333333333333) + ((v >> 2) & 0x3333333333333333)
+    v = (v + (v >> 4)) & 0x0f0f0f0f0f0f0f0f
+    (v * 0x0101010101010101) >> 56
+}
 
 @inline(always)
 priv fn emit(mut f: Folder, c: u8) {
@@ -50,6 +143,7 @@ priv fn emit(mut f: Folder, c: u8) {
         f.has = true
     } else if f.last != p {
         f.result.push_byte(f.last)
+        f.mask = f.mask | mask_bit(f.last)
         f.last = p
     }
 }
@@ -93,38 +187,90 @@ priv fn feed1(mut f: Folder, c: u8) {
 // and short oam words map to oao (Joam).
 // Writes into f.result, reusing its capacity; the last emitted byte is held
 // back so the final -am replacement needs no extra allocation.
-priv fn fold_into(mut f: Folder, word: str) {
+@inline(always)
+priv fn fold_reset(mut f: Folder) {
     std.text.clear(mut f.result)
     f.has = false
     f.h1 = false
     f.h2 = false
+    f.mask = 0
+    f.rh = false
+}
+
+@inline(always)
+priv fn feed_word(mut f: Folder, word: str, first: u8) {
     let wb: [u8] = word
-    let i: u64 = 0
     let n = word.len()
-    while i < n {
-        let c = wb[i]
-        let next: u8 = if i+1 < n { wb[i+1] } else { 0 }
-        let out = c
-        let step: u64 = 1
-        if next == 104 {
-            if c == 112 { out = 102; step = 2 }
-            else if c == 116 { out = 116; step = 2 }
-            else if c == 114 { out = 114; step = 2 }
-            else if c == 99 { out = 99; step = 2 }
+    let rp = f.rp
+    let rh = f.rh
+    let z: u64 = 0
+    while z < n {
+        let c = if z == 0 { first } else { wb[z] }
+        if !rh {
+            rp = c
+            rh = true
+        } else {
+            let p = rp
+            if c == 104 {
+                if p == 112 { feed1(mut f, 102); rh = false }
+                else if p == 116 { feed1(mut f, 116); rh = false }
+                else if p == 114 { feed1(mut f, 114); rh = false }
+                else if p == 99 { feed1(mut f, 99); rh = false }
+                else {
+                    let out = if p == 103 { if c == 101 || c == 105 || c == 121 { 106 } else { 103 } } else { FOLD_MAP[p] }
+                    feed1(mut f, out)
+                    rp = c
+                }
+            } else if c == 110 && p == 109 {
+                feed1(mut f, 110)
+                rh = false
+            } else {
+                let out = if p == 103 {
+                    if c == 101 || c == 105 || c == 121 { 106 } else { 103 }
+                } else {
+                    FOLD_MAP[p]
+                }
+                feed1(mut f, out)
+                rp = c
+            }
         }
-        if step == 1 && c == 109 && next == 110 {
-            out = 110
-            step = 2
-        }
-        i = i + step
-        if out == 120 { out = 99 }
-        else if out == 121 { out = 105 }
-        else if out == 122 { out = 115 }
-        else if out == 103 && (next == 101 || next == 105 || next == 121) { out = 106 }
-        feed1(mut f, out)
+        z = z+1
     }
-    if f.h1 { feed2(mut f, f.p1) }
-    if f.h2 { emit(mut f, f.p2) }
+    f.rp = rp
+    f.rh = rh
+}
+
+@inline(always)
+priv fn raw_flush(mut f: Folder) {
+    if f.rh {
+        feed1(mut f, FOLD_MAP[f.rp])
+        f.rh = false
+    }
+}
+
+@inline(always)
+priv fn flush_pipeline(mut f: Folder) {
+    if f.h1 {
+        if f.h2 {
+            if f.p2 == 112 && f.p1 == 116 {
+                emit(mut f, 116)
+            } else {
+                emit(mut f, f.p2)
+                emit(mut f, f.p1)
+            }
+        } else {
+            emit(mut f, f.p1)
+        }
+    } else if f.h2 {
+        emit(mut f, f.p2)
+    }
+    f.h1 = false
+    f.h2 = false
+}
+
+@inline(always)
+priv fn fold_finish(mut f: Folder) {
+    flush_pipeline(mut f)
     if f.has {
         let rlen = f.result.len()
         let out = f.last
@@ -134,11 +280,72 @@ priv fn fold_into(mut f: Folder, word: str) {
             }
         }
         f.result.push_byte(out)
+        f.mask = f.mask | mask_bit(out)
     }
 }
 
+priv fn fold_into(mut f: Folder, word: str) {
+    fold_reset(mut f)
+    if word.len() > 0 {
+        feed_word(mut f, word, word.byte(0))
+    }
+    raw_flush(mut f)
+    fold_finish(mut f)
+}
+
+priv struct Tail { flen: u64, mask: u64 }
+
+@inline(always)
+priv fn byte_at(prefix: str, tail: str, at: u64) -> u8 {
+    if at < prefix.len() { prefix.byte(at) } else { tail.byte(at-prefix.len()) }
+}
+
+// Finalize the pending bytes of a streaming fold into `out.result` without
+// copying the already emitted prefix. The full folded word is prefix + tail.
+@inline(always)
+priv fn finish_tail(f: Folder, mut out: Folder) -> Tail {
+    std.text.clear(mut out.result)
+    out.last = f.last
+    out.has = f.has
+    out.p1 = f.p1
+    out.h1 = f.h1
+    out.p2 = f.p2
+    out.h2 = f.h2
+    out.mask = 0
+    out.rp = f.rp
+    out.rh = f.rh
+    raw_flush(mut out)
+    flush_pipeline(mut out)
+    let base = f.result.len()
+    let rlen = base + out.result.len()
+    let flen = rlen + if out.has { 1 } else { 0 }
+    let out_byte = out.last
+    if out.has {
+        if out_byte == 109 && rlen >= 1 && byte_at(f.result, out.result, rlen-1) == 97 {
+            if rlen+1 >= 6 || (rlen >= 2 && byte_at(f.result, out.result, rlen-2) == 111) {
+                out_byte = 111
+            }
+        }
+        out.result.push_byte(out_byte)
+        out.mask = out.mask | mask_bit(out_byte)
+    }
+    Tail { flen, mask: f.mask | out.mask }
+}
+
+@inline(always)
+priv fn equal_parts(prefix: str, tail: str, target: str) -> bool {
+    if prefix.len()+tail.len() != target.len() { return false }
+    for i in 0..prefix.len() {
+        if prefix.byte(i) != target.byte(i) { return false }
+    }
+    for i in 0..tail.len() {
+        if tail.byte(i) != target.byte(prefix.len()+i) { return false }
+    }
+    true
+}
+
 priv fn fold(word: str) -> str {
-    let f = Folder { result: std.text.with_capacity(word.len()), last: 0, has: false, p1: 0, h1: false, p2: 0, h2: false }
+    let f = Folder { result: std.text.with_capacity(word.len()), last: 0, has: false, p1: 0, h1: false, p2: 0, h2: false, mask: 0, rp: 0, rh: false }
     fold_into(mut f, word)
     f.result
 }
@@ -227,51 +434,46 @@ priv fn contains_digit(text: str) -> bool {
     false
 }
 
-priv fn describe(tokens: Vec<Word>, first: u64, last: u64, label: str, own: u64, continuation: str) -> str {
+priv struct Cont { path: str, lines: u64 }
+
+priv fn describe(tokens: Vec<Word>, first: u64, last: u64, label: str, own: u64, conts: Vec<Cont>, text: str) -> str {
     let start = tokens[first].line
     let end = tokens[last].line
-    let where = if end > own { "line $start → $continuation line ${end-own}" } else if start == end { "line $start" } else { "lines $start–$end" }
+    let where = if end <= own {
+        if start == end { "line $start" } else { "lines $start–$end" }
+    } else {
+        let trail = "line $start"
+        let offset = own
+        for cont in conts {
+            if end <= offset+cont.lines {
+                trail.push(" → ${cont.path} line ${end-offset}")
+                break
+            }
+            trail.push(" → ${cont.path} line ${cont.lines}")
+            offset = offset+cont.lines
+        }
+        trail
+    }
     let found = ""
     for k in first..=last {
         if k != first { found.push(" ") }
-        found.push(tokens[k].original)
+        found.push(text[tokens[k].start..tokens[k].end])
     }
     "$label · $where · $found"
 }
 
-// Old orthography wrote initial I for J before a vowel (Ioam, Iose, Iulia) and
-// initial U for V (Uaz, Uieira, Uossa). Push a token key with those historical
-// spellings normalized.
-priv fn push_key(mut out: str, key: str) {
-    let n = key.len()
-    if n >= 2 {
-        let kb: [u8] = key
-        let k0 = kb[0]
-        if k0 == 105 || k0 == 121 {
-            let b = kb[1]
-            if b == 97 || b == 101 || b == 111 || b == 117 {
-                out.push("j")
-                out.push(key[1..])
-                return
-            }
-        } else if k0 == 117 {
-            let b = kb[1]
-            if b == 97 || b == 101 || b == 105 || b == 111 || b == 117 {
-                out.push("v")
-                out.push(key[1..])
-                return
-            }
-        }
-    }
-    out.push(key)
-}
 
-priv struct Query { parts: Vec<Word>, target: str, numeric: bool, peq: Vec<u64> }
+priv struct Query { parts: Vec<Word>, target: str, numeric: bool, peq: Vec<u64>, mask: u64, target_len: u64, parts_len: u64, wide: bool, min_flen: u64, max_flen: u64 }
 
 priv fn compile_query(text: str) -> Query {
     let parts = words(text)
     let key = ""
-    for part in parts { push_key(mut key, part.key) }
+    for part in parts {
+        if part.key.len() > 0 {
+            key.push_byte(part.n0)
+            if part.key.len() > 1 { key.push(part.key[1..]) }
+        }
+    }
     let target = fold(key)
     let peq = Vec.filled<u64>(128, 0)
     let m = target.len()
@@ -281,12 +483,19 @@ priv fn compile_query(text: str) -> Query {
             if b < 128 { peq[b] = peq[b] | (1u64 << j) }
         }
     }
-    Query { parts: move parts, target: move target, numeric: contains_digit(text), peq: move peq }
+    let mask: u64 = 0
+    for j in 0..m { mask = mask | mask_bit(target.byte(j)) }
+    let parts_len = parts.len()
+    let wide = parts_len == 1 && m >= 8
+    let min_flen = if wide { (m*77+99)/100 } else { (m*4+4)/5 }
+    let max_flen = if wide { m*100/77 } else { m*5/4 }
+    Query { parts: move parts, target: move target, numeric: contains_digit(text), peq: move peq, mask, target_len: m, parts_len, wide, min_flen, max_flen }
 }
 
 @derive(Copy)
 priv struct Best { first: u64, last: u64, errors: u64, width: u64, exact: bool }
 
+@inline(always)
 priv fn same_tokens(tokens: Vec<Word>, first: u64, parts: Vec<Word>) -> bool {
     for k in 0..parts.len() {
         if tokens[first+k].key != parts[k].key { return false }
@@ -314,72 +523,94 @@ priv fn belongs_to_next(tokens: Vec<Word>, last: u64, own: u64, target: str, err
 
 // Fold each candidate once across all queries. Keep only the best span per query.
 priv fn search_page(text: str, queries: Vec<Query>) -> Vec<str> {
-    search_column(text, queries, std.u64.MAX, "")
+    search_column(text, queries, std.u64.MAX, Vec.new<Cont>())
 }
 
-priv fn search_column(text: str, queries: Vec<Query>, own: u64, continuation: str) -> Vec<str> {
+priv fn search_column(text: str, queries: Vec<Query>, own: u64, conts: Vec<Cont>) -> Vec<str> {
     let tokens = words(text)
     let empty = Best { first: 0, last: 0, errors: 1, width: 0, exact: false }
     let best = Vec.filled<Best>(queries.len(), empty)
     let span: u64 = 0
     let max_width: u64 = 0
+    let max_flen: u64 = 0
+    let min_flen_all: u64 = std.u64.MAX
+    let max_query_len: u64 = 0
+    let has_fuzzy = false
     for q in queries {
-        if q.target.len() > max_width { max_width = q.target.len() }
-        if q.parts.len()+2 > span { span = q.parts.len()+2 }
+        if q.target_len > max_width { max_width = q.target_len }
+        if q.parts_len+2 > span { span = q.parts_len+2 }
+        let raw_len: u64 = 0
+        for part in q.parts { raw_len = raw_len + part.key.len() }
+        if raw_len > max_query_len { max_query_len = raw_len }
+        if !q.numeric && q.parts_len > 0 {
+            has_fuzzy = true
+            if q.max_flen > max_flen { max_flen = q.max_flen }
+            if q.min_flen < min_flen_all { min_flen_all = q.min_flen }
+        }
     }
     let row = Vec.filled<u64>(max_width+1, 0)
-    let scratch = Folder { result: std.text.with_capacity(64), last: 0, has: false, p1: 0, h1: false, p2: 0, h2: false }
-    let joined = std.text.with_capacity(32)
+    let scratch = Folder { result: std.text.with_capacity(64), last: 0, has: false, p1: 0, h1: false, p2: 0, h2: false, mask: 0, rp: 0, rh: false }
+    let run = Folder { result: std.text.with_capacity(64), last: 0, has: false, p1: 0, h1: false, p2: 0, h2: false, mask: 0, rp: 0, rh: false }
+    let cand = std.text.with_capacity(64)
     let remaining = queries.len()
     for i in 0..tokens.len() {
         if tokens[i].line > own || remaining == 0 { break }
-        std.text.clear(mut joined)
+        fold_reset(mut run)
         let joined_len: u64 = 0
         for j in i..smaller(tokens.len(), i+span) {
-            push_key(mut joined, tokens[j].key)
-            joined_len = joined_len + tokens[j].key.len()
+            let n = tokens[j].key.len()
+            feed_word(mut run, tokens[j].key, tokens[j].n0)
+            joined_len = joined_len + n
+            // Emitted fold bytes never disappear, so once they pass every
+            // query's length budget this span and longer ones cannot match.
+            if run.result.len() > max_flen && joined_len > max_query_len { break }
             let count = j-i+1
             let folded = false
+            let flen: u64 = 0
+            let fmask: u64 = 0
+            if has_fuzzy && joined_len >= min_flen_all {
+                let info = finish_tail(run, mut scratch)
+                flen = info.flen
+                fmask = info.mask
+                folded = true
+            }
             for k in 0..queries.len() {
-                let prior = best[k]
-                if prior.exact { continue }
+                if best[k].exact { continue }
                 let q = queries[k]
-                if count > q.parts.len()+2 || q.parts.is_empty() { continue }
-                if count == q.parts.len() && same_tokens(tokens, i, q.parts) {
+                if q.parts_len == 0 || count > q.parts_len+2 { continue }
+                if count == q.parts_len && same_tokens(tokens, i, q.parts) {
                     best[k] = Best { first: i, last: j, errors: 0, width: 1, exact: true }
                     remaining = remaining-1
                     continue
                 }
                 // Identifiers require exact tokens. A perfect folded score can only
                 // be improved by an exact token match.
-                if q.numeric || prior.errors == 0 { continue }
-                // A single long word (8+ letters) uses a 77% threshold so two
-                // edits are allowed. Shorter words and phrases keep 80% because
-                // an extra edit there would admit too much noise.
-                let wide = q.parts.len() == 1 && q.target.len() >= 8
-                // Folding never lengthens a word, so a span shorter than the
-                // folded budget cannot match this query.
-                if wide {
-                    if joined_len*100 < q.target.len()*77 { continue }
-                } else {
-                    if joined_len*5 < q.target.len()*4 { continue }
-                }
-                if !folded { fold_into(mut scratch, joined); folded = true }
-                let short = smaller(scratch.result.len(), q.target.len())
-                let longest = scratch.result.len()+q.target.len()-short
-                if wide {
-                    if short*100 < longest*77 { continue }
-                } else {
-                    if short*5 < longest*4 { continue }
-                }
+                if q.numeric || best[k].errors == 0 { continue }
+                if !folded { continue }
+                if flen < q.min_flen || flen > q.max_flen { continue }
+                let wide = q.wide
+                let longest = if flen > q.target_len { flen } else { q.target_len }
                 let limit = if wide { longest*23/100 } else { longest/5 }
-                let edits = if q.target.len() <= 63 {
-                    distance_bits(scratch.result, q.target.len(), q.peq, limit)
+                let edits = if limit == 0 {
+                    if !equal_parts(run.result, scratch.result, q.target) { continue }
+                    0
                 } else {
-                    distance(scratch.result, q.target, limit, mut row)
+                    let missing = popcount(q.mask & (0xffffffffffffffff ^ fmask))
+                    if missing > limit { continue }
+                    let extra = popcount(fmask & (0xffffffffffffffff ^ q.mask))
+                    if extra > limit { continue }
+                    if limit == 1 && byte_at(run.result, scratch.result, 0) != q.target.byte(0) && byte_at(run.result, scratch.result, flen-1) != q.target.byte(q.target.len()-1) { continue }
+                    std.text.clear(mut cand)
+                    cand.push(run.result)
+                    cand.push(scratch.result)
+                    if q.target_len <= 63 {
+                        distance_bits(cand, q.target_len, q.peq, limit)
+                    } else {
+                        distance(cand, q.target, limit, mut row)
+                    }
                 }
                 let pass = if wide { edits*100 <= longest*23 } else { edits*5 <= longest }
-                if pass && (prior.width == 0 || edits*prior.width < prior.errors*longest) {
+                if pass && (best[k].width == 0 || edits*best[k].width < best[k].errors*longest) {
                     if tokens[j].line > own && belongs_to_next(tokens, j, own, q.target, edits, longest, wide, mut row) {
                         continue
                     }
@@ -396,7 +627,7 @@ priv fn search_column(text: str, queries: Vec<Query>, own: u64, continuation: st
         }
         let score = (hit.width-hit.errors)*100/hit.width
         let label = if hit.exact { "Token match" } else if hit.errors == 0 { "Spelling variant" } else { "Possible match ($score%)" }
-        results.push(describe(tokens, hit.first, hit.last, label, own, continuation))
+        results.push(describe(tokens, hit.first, hit.last, label, own, conts, text))
     }
     results
 }
@@ -522,6 +753,7 @@ test "Portuguese spelling" {
     assert matches("Dona Thereza", "Teresa")
     assert matches("JOÃO", "Joao")
     assert matches("Philippe", "Filipe")
+    assert matches("Geraldo", "Jeraldo")
 }
 test "line breaks and OCR errors" {
     assert matches("de Albu-\nquerque", "Albuquerque")
@@ -598,6 +830,11 @@ test "fold applies spelling rules in order and collapses repeats" {
     assert matches("Estevam", "Estêvão")
     assert matches("Roxa", "Rocha")
     assert matches("Xisto", "Sisto")
+}
+
+test "digraph rules cross token boundaries" {
+    assert search("P hilippe", "Filipe") == "Spelling variant · line 1 · P hilippe"
+    assert search("Ro cha", "Rocha") == "Spelling variant · line 1 · Ro cha"
 }
 
 test "initial I for J before a vowel is a spelling variant" {

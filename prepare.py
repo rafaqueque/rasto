@@ -62,8 +62,12 @@ def main_column(image):
     return image.crop((start, top, stop, h))
 
 
-def prepare(source, crop=None, denoise=False):
+def prepare(source, crop=None, denoise=False, rotate=0):
     image = ImageOps.exif_transpose(source).convert("RGB")
+    if rotate not in (0, 90, 180, 270):
+        raise ValueError("Use --rotate 0, 90, 180 or 270.")
+    if rotate:
+        image = image.rotate(-rotate, expand=True)
     if crop == "auto":
         image = main_column(image)
         crop = None
@@ -93,10 +97,11 @@ if __name__ == "__main__":
     parser.add_argument("--crop")
     parser.add_argument("--retry")
     parser.add_argument("--denoise", action="store_true")
+    parser.add_argument("--rotate", type=int, default=0)
     args = parser.parse_args()
     try:
         with Image.open(args.source) as source:
-            result = prepare(source, args.crop, args.denoise)
+            result = prepare(source, args.crop, args.denoise, args.rotate)
             with open(args.output, "xb") as output:
                 result.save(output, format="PNG")
             if args.retry:

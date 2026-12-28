@@ -38,13 +38,17 @@ priv fn consecutive(a: Leaf, b: Leaf) -> bool {
     !a.book.is_empty() && a.book == b.book && b.number == a.number+1
 }
 
+@inline(always)
 priv fn body(page: Page) -> u64 {
     let index: u64 = 0
     let longest: u64 = 0
     for i in 0..page.columns.len() {
         let length: u64 = 0
         for line in page.columns[i] {
-            for c in line.text.chars() { length = length+1 }
+            let raw: [u8] = line.text
+            for j in 0..line.text.len() {
+                if raw[j] & 192 != 128 { length = length+1 }
+            }
         }
         if length > longest {
             longest = length
@@ -64,10 +68,213 @@ priv fn read_text_soft(path: str) -> Read needs { std.sys.Fs } {
 
 priv struct Decoded { ok: bool, io: bool, page: Page, at: u64 }
 
-priv fn decode_page(text: str) -> Decoded {
-    try { Decoded { ok: true, io: false, page: std.json.decode<Page>(text)?, at: 0 } } catch {
-        std.json.Bad { at, .. } => Decoded { ok: false, io: false, page: Page { columns: [] }, at }
+priv struct Scan { data: [u8], at: u64, n: u64, bad: bool }
+
+@inline(always)
+priv fn sws(mut s: Scan) {
+    while s.at < s.n {
+        let b = s.data[s.at]
+        if b == 32 || b == 9 || b == 10 || b == 13 { s.at = s.at+1 } else { break }
     }
+}
+
+@inline(always)
+priv fn skip_string(mut s: Scan) -> bool {
+    if s.at >= s.n || s.data[s.at] != 34 { s.bad = true; return false }
+    s.at = s.at+1
+    while s.at < s.n {
+        let b = s.data[s.at]
+        if b == 92 {
+            s.at = s.at+2
+            if s.at > s.n { s.bad = true; return false }
+        } else if b == 34 {
+            s.at = s.at+1
+            return true
+        } else {
+            s.at = s.at+1
+        }
+    }
+    s.bad = true
+    false
+}
+
+priv fn skip_value(mut s: Scan) -> bool {
+    sws(mut s)
+    if s.bad || s.at >= s.n { s.bad = true; return false }
+    let b = s.data[s.at]
+    if b == 34 { return skip_string(mut s) }
+    if b != 123 && b != 91 {
+        let start = s.at
+        while s.at < s.n {
+            let c = s.data[s.at]
+            if c == 32 || c == 9 || c == 10 || c == 13 || c == 44 || c == 93 || c == 125 { break }
+            s.at = s.at+1
+        }
+        if s.at == start { s.bad = true; return false }
+        return true
+    }
+    let depth: u64 = 0
+    while s.at < s.n {
+        let c = s.data[s.at]
+        if c == 34 {
+            if !skip_string(mut s) { return false }
+            continue
+        }
+        if c == 123 || c == 91 {
+            depth = depth+1
+        } else if c == 125 || c == 93 {
+            depth = depth-1
+            s.at = s.at+1
+            if depth == 0 { return true }
+            continue
+        }
+        s.at = s.at+1
+    }
+    s.bad = true
+    false
+}
+
+priv fn key_is(s: Scan, start: u64, stop: u64, a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8) -> bool {
+    if stop-start != 7 { return false }
+    s.data[start] == a && s.data[start+1] == b && s.data[start+2] == c && s.data[start+3] == d &&
+    s.data[start+4] == e && s.data[start+5] == f && s.data[start+6] == g
+}
+
+priv fn parse_string_value(s: Scan, start: u64, stop: u64) -> str fails { std.json.Bad } {
+    let raw: [u8] = s.data[start..stop]
+    let cur = std.json.Cursor.new(raw)
+    std.json.Cursor.as_str(cur)?
+}
+
+priv fn parse_line(mut s: Scan, mut out: str) -> bool {
+    sws(mut s)
+    if s.at >= s.n || s.data[s.at] != 123 { s.bad = true; return false }
+    s.at = s.at+1
+    std.text.clear(mut out)
+    let found = false
+    sws(mut s)
+    if s.at < s.n && s.data[s.at] == 125 { s.bad = true; return false }
+    while true {
+        sws(mut s)
+        if s.bad || s.at >= s.n || s.data[s.at] != 34 { s.bad = true; return false }
+        let kstart = s.at+1
+        if !skip_string(mut s) { return false }
+        let kstop = s.at-1
+        sws(mut s)
+        if s.at >= s.n || s.data[s.at] != 58 { s.bad = true; return false }
+        s.at = s.at+1
+        sws(mut s)
+        let is_text = kstop-kstart == 4 && s.data[kstart] == 116 && s.data[kstart+1] == 101 &&
+            s.data[kstart+2] == 120 && s.data[kstart+3] == 116
+        if is_text {
+            if s.at >= s.n || s.data[s.at] != 34 { s.bad = true; return false }
+            let vstart = s.at
+            if !skip_string(mut s) { return false }
+            let vstop = s.at
+            let value = try { parse_string_value(s, vstart, vstop)? } catch { _ => { s.bad = true; "" } }
+            if s.bad { return false }
+            if !found { out.push(value); found = true }
+        } else {
+            if !skip_value(mut s) { return false }
+        }
+        sws(mut s)
+        if s.at >= s.n { s.bad = true; return false }
+        let c = s.data[s.at]
+        if c == 44 { s.at = s.at+1; continue }
+        if c == 125 { s.at = s.at+1; break }
+        s.bad = true
+        return false
+    }
+    if !found { s.bad = true; return false }
+    true
+}
+
+priv fn parse_column(mut s: Scan, mut lines: Vec<Line>) -> bool {
+    sws(mut s)
+    if s.at >= s.n || s.data[s.at] != 91 { s.bad = true; return false }
+    s.at = s.at+1
+    sws(mut s)
+    if s.at < s.n && s.data[s.at] == 93 { s.at = s.at+1; return true }
+    let text = ""
+    while true {
+        if !parse_line(mut s, mut text) { return false }
+        lines.push(Line { text: move text })
+        text = ""
+        sws(mut s)
+        if s.at >= s.n { s.bad = true; return false }
+        let c = s.data[s.at]
+        if c == 44 { s.at = s.at+1; continue }
+        if c == 93 { s.at = s.at+1; return true }
+        s.bad = true
+        return false
+    }
+    true
+}
+
+priv fn parse_columns(mut s: Scan, mut columns: Vec<Vec<Line>>) -> bool {
+    sws(mut s)
+    if s.at >= s.n || s.data[s.at] != 91 { s.bad = true; return false }
+    s.at = s.at+1
+    sws(mut s)
+    if s.at < s.n && s.data[s.at] == 93 { s.at = s.at+1; return true }
+    while true {
+        let lines = Vec.new<Line>()
+        if !parse_column(mut s, mut lines) { return false }
+        columns.push(move lines)
+        sws(mut s)
+        if s.at >= s.n { s.bad = true; return false }
+        let c = s.data[s.at]
+        if c == 44 { s.at = s.at+1; continue }
+        if c == 93 { s.at = s.at+1; return true }
+        s.bad = true
+        return false
+    }
+    true
+}
+
+// Scan only the structure and line text fields. OCR pages carry boxes,
+// baselines and confidence values that do not need full JSON decoding.
+priv fn decode_page(data: str) -> Decoded {
+    let raw: [u8] = data
+    let s = Scan { data: raw, at: 0, n: raw.len(), bad: false }
+    sws(mut s)
+    if s.at >= s.n || s.data[s.at] != 123 { return Decoded { ok: false, io: false, page: Page { columns: [] }, at: s.at } }
+    s.at = s.at+1
+    let columns = Vec.new<Vec<Line>>()
+    let found = false
+    sws(mut s)
+    if s.at < s.n && s.data[s.at] == 125 {
+        s.at = s.at+1
+    } else {
+        while true {
+            sws(mut s)
+            if s.bad || s.at >= s.n || s.data[s.at] != 34 { return Decoded { ok: false, io: false, page: Page { columns: [] }, at: s.at } }
+            let kstart = s.at+1
+            if !skip_string(mut s) { return Decoded { ok: false, io: false, page: Page { columns: [] }, at: s.at } }
+            let kstop = s.at-1
+            sws(mut s)
+            if s.at >= s.n || s.data[s.at] != 58 { return Decoded { ok: false, io: false, page: Page { columns: [] }, at: s.at } }
+            s.at = s.at+1
+            sws(mut s)
+            let is_cols = kstop-kstart == 7 && key_is(s, kstart, kstop, 99, 111, 108, 117, 109, 110, 115)
+            if is_cols {
+                if !parse_columns(mut s, mut columns) { return Decoded { ok: false, io: false, page: Page { columns: [] }, at: s.at } }
+                found = true
+            } else {
+                if !skip_value(mut s) { return Decoded { ok: false, io: false, page: Page { columns: [] }, at: s.at } }
+            }
+            sws(mut s)
+            if s.at >= s.n { return Decoded { ok: false, io: false, page: Page { columns: [] }, at: s.at } }
+            let c = s.data[s.at]
+            if c == 44 { s.at = s.at+1; continue }
+            if c == 125 { s.at = s.at+1; break }
+            return Decoded { ok: false, io: false, page: Page { columns: [] }, at: s.at }
+        }
+    }
+    if !found || s.bad { return Decoded { ok: false, io: false, page: Page { columns: [] }, at: s.at } }
+    sws(mut s)
+    if s.at != s.n { return Decoded { ok: false, io: false, page: Page { columns: [] }, at: s.at } }
+    Decoded { ok: true, io: false, page: Page { columns: move columns }, at: 0 }
 }
 
 priv fn load_page(path: str) -> Decoded needs { std.sys.Fs } {
@@ -77,21 +284,47 @@ priv fn load_page(path: str) -> Decoded needs { std.sys.Fs } {
 }
 
 
-priv struct Job { path: str, kind: str, text: str, own: u64, continuation: str }
+priv struct Job { path: str, kind: str, text: str, own: u64, conts: Vec<Cont> }
 
-priv fn page_jobs(mut jobs: Vec<Job>, path: str, page: Page, next: Page, continuation: str) {
-    let main_col = body(page)
+// Add the opening lines of following consecutive pages to a body column. A name
+// can span more than one page when an intermediate page's body is only a line
+// or two, so keep following the chain while those pages stay thin.
+priv fn continuation_lines(mut text: str, mut conts: Vec<Cont>, leaves: Vec<Leaf>, pages: Vec<Page>, bodies: Vec<u64>, base: u64, at: u64) {
+    let n = at+1
+    let depth: u64 = 0
+    while n < leaves.len() && n < base+pages.len() && depth < 4 && consecutive(leaves[n-1], leaves[n]) {
+        let page = pages[n-base]
+        if page.columns.is_empty() { break }
+        let after = page.columns[bodies[n-base]]
+        if after.is_empty() { break }
+        let take = smaller(2, after.len())
+        for j in 0..take {
+            text.push("\n")
+            text.push(after[j].text)
+        }
+        conts.push(Cont { path: leaves[n].path.clone(), lines: take })
+        depth = depth+1
+        if after.len() > take { break }
+        n = n+1
+    }
+}
+
+priv fn page_jobs(mut jobs: Vec<Job>, path: str, page: Page, leaves: Vec<Leaf>, pages: Vec<Page>, bodies: Vec<u64>, base: u64, at: u64) {
+    let main_col = bodies[at-base]
     for i in 0..page.columns.len() {
         let col = page.columns[i]
         if col.is_empty() { continue }
-        let lines = Vec.new<str>()
-        for line in col { lines.push(line.text.clone()) }
-        if i == main_col && !continuation.is_empty() && !next.columns.is_empty() {
-            let after = next.columns[body(next)]
-            for j in 0..smaller(2,after.len()) { lines.push(after[j].text.clone()) }
+        let text = std.text.with_capacity(256)
+        for j in 0..col.len() {
+            if j > 0 { text.push("\n") }
+            text.push(col[j].text)
+        }
+        let conts = Vec.new<Cont>()
+        if i == main_col {
+            continuation_lines(mut text, mut conts, leaves, pages, bodies, base, at)
         }
         let kind = if i == main_col { "body" } else { "margin" }
-        jobs.push(Job { path: path.clone(), kind: "$kind ${i+1}", text: std.text.join(lines,"\n"), own: col.len(), continuation: continuation.clone() })
+        jobs.push(Job { path: path.clone(), kind: "$kind ${i+1}", text: move text, own: col.len(), conts: move conts })
     }
 }
 
@@ -128,7 +361,7 @@ priv fn scan_leaves(leaves: Vec<Leaf>, args: Vec<str>, queries: Vec<Query>) need
     let leaves = leaves
     if leaves.is_empty() { return }
     // Bound memory and keep load and search in one parallel pass: each worker
-    // loads a chunk of pages (plus one for a continuation) and searches it.
+    // loads a chunk of pages (plus a few for continuations) and searches it.
     let starts = Vec.new<u64>()
     let start: u64 = 0
     while start < leaves.len() {
@@ -137,33 +370,27 @@ priv fn scan_leaves(leaves: Vec<Leaf>, args: Vec<str>, queries: Vec<Query>) need
     }
     let results = std.tasks.par_map_dynamic(starts, 1, |start: u64| -> ChunkResult {
         let stop = smaller(leaves.len(), start+128)
-        let load_end = smaller(leaves.len(), stop+1)
-        let decoded = Vec.new<Decoded>()
+        let load_end = smaller(leaves.len(), stop+4)
+        let pages = Vec.new<Page>()
         for i in start..load_end {
             let first = load_page(leaves[i].path)
-            if !first.ok && first.io { decoded.push(load_page(leaves[i].path)) }
-            else { decoded.push(first) }
-        }
-        for i in 0..decoded.len() {
-            if !decoded[i].ok {
-                let err: u8 = if decoded[i].io { 1 } else { 2 }
-                return ChunkResult { out: "", err: err, at: decoded[i].at, path: leaves[start+i].path.clone() }
+            let d = if !first.ok && first.io { load_page(leaves[i].path) } else { first }
+            if !d.ok {
+                let err: u8 = if d.io { 1 } else { 2 }
+                return ChunkResult { out: "", err: err, at: d.at, path: leaves[i].path.clone() }
             }
+            pages.push(move d.page)
         }
+        let bodies = Vec.new<u64>()
+        for i in 0..pages.len() { bodies.push(body(pages[i])) }
         let jobs = Vec.new<Job>()
-        let none = Page { columns: [] }
         for i in 0..stop-start {
             let gi = start+i
-            let link = if gi+1 < leaves.len() && consecutive(leaves[gi], leaves[gi+1]) { leaves[gi+1].path.clone() } else { "" }
-            if i+1 < decoded.len() {
-                page_jobs(mut jobs, leaves[gi].path, decoded[i].page, decoded[i+1].page, link)
-            } else {
-                page_jobs(mut jobs, leaves[gi].path, decoded[i].page, none, "")
-            }
+            page_jobs(mut jobs, leaves[gi].path, pages[i], leaves, pages, bodies, start, gi)
         }
         let out = ""
         for job in move jobs {
-            let found = search_column(job.text, queries, job.own, job.continuation)
+            let found = search_column(job.text, queries, job.own, job.conts)
             for k in 0..found.len() {
                 if !found[k].is_empty() {
                     out.push("${job.path}\t${args[k+2]}\t${job.kind}\t${found[k]}\n")
@@ -210,11 +437,13 @@ test "only matches beginning on the current page belong to it" {
     let queries = Vec.new<Query>()
     queries.push(compile_query("Albuquerque"))
     queries.push(compile_query("Manuel Antonio"))
-    let split = search_column("filho de Albu-\nquerque", queries, 1, "m2.json")
+    let conts = Vec.new<Cont>()
+    conts.push(Cont { path: "m2.json", lines: 2 })
+    let split = search_column("filho de Albu-\nquerque", queries, 1, conts)
     assert split[0] == "Spelling variant · line 1 → m2.json line 1 · Albu querque"
-    let next = search_column("de\nManuel Antonio", queries, 1, "m2.json")
+    let next = search_column("de\nManuel Antonio", queries, 1, conts)
     assert next[1].is_empty()
-    let earlier = search_column("Manoel Antonio de\nManuel Antonio", queries, 1, "m2.json")
+    let earlier = search_column("Manoel Antonio de\nManuel Antonio", queries, 1, conts)
     assert !earlier[1].is_empty()
 }
 
@@ -255,6 +484,26 @@ test "scan_pages rejects a malformed page" {
             std.sys.IoError { .. } => false,
         }
         assert bad
+    }
+}
+
+test "continuation follows thin intermediate pages and labels each page" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        std.sys.Fs.write("/b_m1.json", b"{\"columns\":[[{\"text\":\"Albu\"}]]}")?
+        std.sys.Fs.write("/b_m2.json", b"{\"columns\":[[{\"text\":\"quer\"}]]}")?
+        std.sys.Fs.write("/b_m3.json", b"{\"columns\":[[{\"text\":\"que\"}]]}")?
+        std.sys.Fs.write("/b_m4.json", b"{\"columns\":[[{\"text\":\"fim\"}]]}")?
+        let files = Vec.new<str>()
+        for i in 1..=4 { files.push("/b_m$i.json") }
+        let args = Vec.new<str>()
+        args.push("pages")
+        args.push("/")
+        args.push("Albuquerque")
+        let queries = Vec.new<Query>()
+        queries.push(compile_query("Albuquerque"))
+        scan_pages(files, args, queries)?
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("/b_m1.json\tAlbuquerque\tbody 1\tSpelling variant · line 1 → /b_m2.json line 1 → /b_m3.json line 1 · Albu quer que")
     }
 }
 

@@ -44,6 +44,8 @@ blood check && blood test && blood build --release
 
 On Linux, use `sha256sum -c -` instead of `shasum -a 256 -c -`. Blood downloads the pinned compiler when missing; set `BLOOD_TOOLCHAIN_AUTO=1` in CI or agent environments. For older CPUs, build with `BLOOD_CPU=generic blood build --release`.
 
+Prebuilt archives cover macOS arm64 and Linux x86-64. On macOS Intel, Linux arm64 or experimental Windows x86-64, build from source with Blood; on Windows, use a Clang toolchain in a developer shell.
+
 ## Quick start
 
 ```sh
@@ -57,9 +59,13 @@ On Linux, use `sha256sum -c -` instead of `shasum -a 256 -c -`. Blood downloads 
 
 ./rasto batch examples Teresa Albuquerque "Ana Rita" 001122
 ./rasto pages examples/pages Teresa Albuquerque "Ana Rita"
+
+./rasto find Joam examples/spellings.txt
+./rasto pages examples/chain Albuquerque
+./rasto pages examples/damaged Teresa
 ```
 
-The synthetic sample spells Teresa as `Thereza` and splits Albuquerque across two lines. The first two `find` searches print `Match`; the third prints `No match`. Both outcomes exit successfully. `examples/pages` shows a name split across consecutive structured pages.
+The synthetic sample spells Teresa as `Thereza` and splits Albuquerque across two lines. The first two `find` searches print `Match`; the third prints `No match`. Both outcomes exit successfully. `examples/pages` shows a name split across consecutive structured pages. `examples/spellings.txt` covers historical spellings, `examples/chain` follows a name through three thin pages, and `examples/damaged` exercises blank lines and empty columns.
 
 ## Commands
 
@@ -115,7 +121,7 @@ mkdir -p private
 
 This mode reads `.json` files under a directory; each file must have a `columns` array of arrays of line objects with a `text` string. Output has four tab-separated fields: page path, query, column type and number, and the strongest match in that column. The column with the most text is treated as the body; other columns are searched separately as margins. This heuristic can mislabel two-page spreads.
 
-For consecutive pages in the same folder and book, body searches include the first two lines of the next body column. A split name is attributed to the starting page and shows both paths and line numbers. Filenames must share a prefix ending in `m` or `p` followed by a page number, optionally with a numeric archive suffix, such as `book_m9_210.json` and `book_m10_304.json`. Gaps break the sequence; unnumbered files are searched independently. A malformed page stops the search and may leave a partial report.
+For consecutive pages in the same folder and book, body searches include the first two lines of the next body column. When an intermediate page's body has at most two lines, the chain continues onto the following page, up to four pages deep. A split name is attributed to the starting page and lists each path and line number it spans. Filenames must share a prefix ending in `m` or `p` followed by a page number, optionally with a numeric archive suffix, such as `book_m9_210.json` and `book_m10_304.json`. Gaps break the sequence; unnumbered files are searched independently. A malformed page stops the search and may leave a partial report.
 
 ### Scans
 
@@ -136,37 +142,46 @@ By default this runs OCR once per image, searches every query with the Rasto bin
 Options:
 
 - `--denoise` applies a 3×3 median filter that can also erase fine strokes.
+- `--rotate 90|180|270` turns the scan clockwise before cropping.
 - `--crop L,T,R,B` isolates a column in pixels from the top left after orientation correction; right and bottom are exclusive.
 - `--crop auto` looks for a consistent vertical divider in a ruled register, allowing a slight tilt, and keeps the full frame if none is clear.
 - `--retry` sends a second copy enlarged 2× with Lanczos resampling after crop and denoise, and shows a `2×` line when the result or line number differs.
 
-Filtering happens before cropping. The crop can omit margin notes, headings or letters touching a tilted rule; search the original too when those matter. Preparation uses Pillow from the reader’s Python environment, writes a temporary PNG and leaves the source untouched. Run the synthetic tests with that environment’s `python3 -B -m unittest test_prepare`.
+Readers that write a nested folder per image or flat `<stem>.txt` files are both accepted. Filtering happens before cropping. The crop can omit margin notes, headings or letters touching a tilted rule; search the original too when those matter. Preparation uses Pillow from the reader’s Python environment, writes a temporary PNG and leaves the source untouched. Run the synthetic tests with that environment’s `python3 -B -m unittest test_prepare`.
 
 ## Performance
 
-Measured on a local archive of 14,785 structured pages on macOS arm64 with Blood 0.0.24:
+Benchmarked on:
+
+- **Machine**: Mac mini (Mac14,12), Apple M2 Pro, 10 cores (6 performance, 4 efficiency), 16 GB RAM
+- **OS**: macOS 27.4
+- **Compiler**: Blood 0.0.24, `blood build --release`
+- **Archive**: 22,650 structured JSON pages, about 378 MB, local read-only copy with warm page cache
+- **Method**: wall-clock time, median of 5 runs, output written to `/dev/null`
 
 | Queries | Time |
 |---:|---:|
-| 3 names | 0.64 s |
-| 23 names | 0.93 s |
+| 3 names | 0.41 s |
+| 23 names | 0.55 s |
 
-`pages` reads each file once and searches all names in parallel across files. The matcher uses banded edit distance and a bit-parallel path for short words.
+The 3-name run searched `Teresa`, `Albuquerque` and `Ana Rita`. The 23-name run added `Jose`, `Maria`, `Antonio`, `Manuel`, `Joao`, `Pedro`, `Francisco`, `Carlos`, `Miguel`, `Luisa`, `Isabel`, `Beatriz`, `Catarina`, `Marta`, `Ines`, `Sofia`, `Vitoria`, `Helena` and `Margarida`.
+
+`pages` reads each file once and searches all names in parallel across files. Page decoding reads only the column text fields and skips boxes and baselines. The matcher folds token spans incrementally, filters candidates with a character-set lower bound, and uses banded edit distance and a bit-parallel path for short words.
 
 ## Progress
 
 - Started as a single-file name search.
 - Added structured page search, cross-page continuations, column detection and optional OCR preparation.
 - Replaced the first matcher with banded and bit-parallel edit distance and parallel file scanning.
-- 19 Blood tests and 5 Python tests cover matching, page sequencing, malformed input and image preparation.
+- Cut page decoding and matching work with a byte-level JSON scanner, streaming folds, exact-match fast paths and character-set prefiltering.
+- 21 Blood tests and 6 Python tests cover matching, page sequencing, multi-page continuation, malformed input and image preparation.
 
 ## What’s next
 
 Ideas, not commitments:
 
-- Follow names across more than two pages and across files.
-- More synthetic fixtures for historical spellings and damaged pages.
-- Broader OCR reader support and scan preparation options.
+- Follow names across files in plain-text collections.
+- More damaged-page fixtures and reader-specific scan preparation.
 - Packaging and install notes for more platforms.
 
 ## Privacy
