@@ -112,17 +112,17 @@ priv fn words(text: str) -> Vec<Word> {
 
 
 
-priv struct Folder { result: str, last: u8, has: bool, p1: u8, h1: bool, p2: u8, h2: bool, mask: u64, rp: u8, rh: bool }
+priv struct Folder { result: str, last: u8, has: bool, p1: u8, p2: u8, mask: u64, rp: u8, rh: bool }
 
 const LETTER: [u8; 128] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 0, 0, 0, 0, 0, 0, 0, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 0, 0, 0, 0, 0, 0, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 0, 0, 0, 0, 0]
 
 const FOLD_MAP: [u8; 128] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 99, 105, 115, 123, 124, 125, 126, 127]
 
+const MASK_BIT: [u64; 128] = [68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 67108864u64, 134217728u64, 268435456u64, 536870912u64, 1073741824u64, 2147483648u64, 4294967296u64, 8589934592u64, 17179869184u64, 34359738368u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 1u64, 2u64, 4u64, 8u64, 16u64, 32u64, 64u64, 128u64, 256u64, 512u64, 1024u64, 2048u64, 4096u64, 8192u64, 16384u64, 32768u64, 65536u64, 131072u64, 262144u64, 524288u64, 1048576u64, 2097152u64, 4194304u64, 8388608u64, 16777216u64, 33554432u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64, 68719476736u64]
+
 @inline(always)
 priv fn mask_bit(c: u8) -> u64 {
-    if c >= 97 && c <= 122 { 1u64 << (c-97) }
-    else if c >= 48 && c <= 57 { 1u64 << (c-22) }
-    else { 1u64 << 36 }
+    if c < 128 { MASK_BIT[c] } else { 1u64 << 36 }
 }
 
 @overflow(wrap)
@@ -150,33 +150,29 @@ priv fn emit(mut f: Folder, c: u8) {
 
 @inline(always)
 priv fn feed2(mut f: Folder, c: u8) {
-    if f.h2 {
-        if f.p2 == 112 && c == 116 {
-            emit(mut f, 116)
-            f.h2 = false
-        } else {
-            emit(mut f, f.p2)
-            f.p2 = c
-        }
-    } else {
+    if f.p2 == 0 {
         f.p2 = c
-        f.h2 = true
+    } else if f.p2 == 112 && c == 116 {
+        f.p2 = 0
+        emit(mut f, 116)
+    } else {
+        let old = f.p2
+        f.p2 = c
+        emit(mut f, old)
     }
 }
 
 @inline(always)
 priv fn feed1(mut f: Folder, c: u8) {
-    if f.h1 {
-        if f.p1 == 99 && c == 116 {
-            feed2(mut f, 116)
-            f.h1 = false
-        } else {
-            feed2(mut f, f.p1)
-            f.p1 = c
-        }
-    } else {
+    if f.p1 == 0 {
         f.p1 = c
-        f.h1 = true
+    } else if f.p1 == 99 && c == 116 {
+        f.p1 = 0
+        feed2(mut f, 116)
+    } else {
+        let old = f.p1
+        f.p1 = c
+        feed2(mut f, old)
     }
 }
 
@@ -191,8 +187,8 @@ priv fn feed1(mut f: Folder, c: u8) {
 priv fn fold_reset(mut f: Folder) {
     std.text.clear(mut f.result)
     f.has = false
-    f.h1 = false
-    f.h2 = false
+    f.p1 = 0
+    f.p2 = 0
     f.mask = 0
     f.rh = false
 }
@@ -250,22 +246,14 @@ priv fn raw_flush(mut f: Folder) {
 
 @inline(always)
 priv fn flush_pipeline(mut f: Folder) {
-    if f.h1 {
-        if f.h2 {
-            if f.p2 == 112 && f.p1 == 116 {
-                emit(mut f, 116)
-            } else {
-                emit(mut f, f.p2)
-                emit(mut f, f.p1)
-            }
-        } else {
-            emit(mut f, f.p1)
-        }
-    } else if f.h2 {
-        emit(mut f, f.p2)
+    if f.p1 != 0 {
+        feed2(mut f, f.p1)
+        f.p1 = 0
     }
-    f.h1 = false
-    f.h2 = false
+    if f.p2 != 0 {
+        emit(mut f, f.p2)
+        f.p2 = 0
+    }
 }
 
 @inline(always)
@@ -308,9 +296,7 @@ priv fn finish_tail(f: Folder, mut out: Folder) -> Tail {
     out.last = f.last
     out.has = f.has
     out.p1 = f.p1
-    out.h1 = f.h1
     out.p2 = f.p2
-    out.h2 = f.h2
     out.mask = 0
     out.rp = f.rp
     out.rh = f.rh
@@ -345,7 +331,7 @@ priv fn equal_parts(prefix: str, tail: str, target: str) -> bool {
 }
 
 priv fn fold(word: str) -> str {
-    let f = Folder { result: std.text.with_capacity(word.len()), last: 0, has: false, p1: 0, h1: false, p2: 0, h2: false, mask: 0, rp: 0, rh: false }
+    let f = Folder { result: std.text.with_capacity(word.len()), last: 0, has: false, p1: 0, p2: 0, mask: 0, rp: 0, rh: false }
     fold_into(mut f, word)
     f.result
 }
@@ -548,9 +534,25 @@ priv fn search_column(text: str, queries: Vec<Query>, own: u64, conts: Vec<Cont>
             if q.min_flen < min_flen_all { min_flen_all = q.min_flen }
         }
     }
+    let nw = (queries.len()+63)/64
+    let allow = Vec.filled<u64>((max_flen+1)*nw, 0)
+    let numeric = Vec.new<u64>()
+    for k in 0..queries.len() {
+        let q = queries[k]
+        if q.parts_len == 0 { continue }
+        if q.numeric {
+            numeric.push(k)
+            continue
+        }
+        let top = smaller(q.max_flen, max_flen)
+        for f in q.min_flen..=top {
+            let idx = f*nw + k/64
+            allow[idx] = allow[idx] | (1u64 << (k%64))
+        }
+    }
     let row = Vec.filled<u64>(max_width+1, 0)
-    let scratch = Folder { result: std.text.with_capacity(64), last: 0, has: false, p1: 0, h1: false, p2: 0, h2: false, mask: 0, rp: 0, rh: false }
-    let run = Folder { result: std.text.with_capacity(64), last: 0, has: false, p1: 0, h1: false, p2: 0, h2: false, mask: 0, rp: 0, rh: false }
+    let scratch = Folder { result: std.text.with_capacity(64), last: 0, has: false, p1: 0, p2: 0, mask: 0, rp: 0, rh: false }
+    let run = Folder { result: std.text.with_capacity(64), last: 0, has: false, p1: 0, p2: 0, mask: 0, rp: 0, rh: false }
     let cand = std.text.with_capacity(64)
     let remaining = queries.len()
     for i in 0..tokens.len() {
@@ -574,47 +576,65 @@ priv fn search_column(text: str, queries: Vec<Query>, own: u64, conts: Vec<Cont>
                 fmask = info.mask
                 folded = true
             }
-            for k in 0..queries.len() {
+            for z in 0..numeric.len() {
+                let k = numeric[z]
                 if best[k].exact { continue }
                 let q = queries[k]
-                if q.parts_len == 0 || count > q.parts_len+2 { continue }
                 if count == q.parts_len && same_tokens(tokens, i, q.parts) {
                     best[k] = Best { first: i, last: j, errors: 0, width: 1, exact: true }
                     remaining = remaining-1
-                    continue
                 }
-                // Identifiers require exact tokens. A perfect folded score can only
-                // be improved by an exact token match.
-                if q.numeric || best[k].errors == 0 { continue }
-                if !folded { continue }
-                if flen < q.min_flen || flen > q.max_flen { continue }
-                let wide = q.wide
-                let longest = if flen > q.target_len { flen } else { q.target_len }
-                let limit = if wide { longest*23/100 } else { longest/5 }
-                let edits = if limit == 0 {
-                    if !equal_parts(run.result, scratch.result, q.target) { continue }
-                    0
-                } else {
-                    let missing = popcount(q.mask & (0xffffffffffffffff ^ fmask))
-                    if missing > limit { continue }
-                    let extra = popcount(fmask & (0xffffffffffffffff ^ q.mask))
-                    if extra > limit { continue }
-                    if limit == 1 && byte_at(run.result, scratch.result, 0) != q.target.byte(0) && byte_at(run.result, scratch.result, flen-1) != q.target.byte(q.target.len()-1) { continue }
-                    std.text.clear(mut cand)
-                    cand.push(run.result)
-                    cand.push(scratch.result)
-                    if q.target_len <= 63 {
-                        distance_bits(cand, q.target_len, q.peq, limit)
-                    } else {
-                        distance(cand, q.target, limit, mut row)
+            }
+            if folded && flen <= max_flen {
+                let base = flen*nw
+                let w: u64 = 0
+                while w < nw {
+                    let bits = allow[base+w]
+                    let left = bits
+                    while left != 0 {
+                        let b = std.u64.trailing_zeros(left)
+                        left = left & (left-1)
+                        let k = w*64 + b
+                        if best[k].exact { continue }
+                        let q = queries[k]
+                        if count > q.parts_len+2 { continue }
+                        if count == q.parts_len && same_tokens(tokens, i, q.parts) {
+                            best[k] = Best { first: i, last: j, errors: 0, width: 1, exact: true }
+                            remaining = remaining-1
+                            continue
+                        }
+                        // A perfect folded score can only be improved by an exact token match.
+                        if best[k].errors == 0 { continue }
+                        let wide = q.wide
+                        let longest = if flen > q.target_len { flen } else { q.target_len }
+                        let limit = if wide { longest*23/100 } else { longest/5 }
+                        let edits = if limit == 0 {
+                            if !equal_parts(run.result, scratch.result, q.target) { continue }
+                            0
+                        } else {
+                            let missing = popcount(q.mask & (0xffffffffffffffff ^ fmask))
+                            if missing > limit { continue }
+                            let extra = popcount(fmask & (0xffffffffffffffff ^ q.mask))
+                            if extra > limit { continue }
+                            if limit == 1 && byte_at(run.result, scratch.result, 0) != q.target.byte(0) && byte_at(run.result, scratch.result, flen-1) != q.target.byte(q.target.len()-1) { continue }
+                            std.text.clear(mut cand)
+                            cand.push(run.result)
+                            cand.push(scratch.result)
+                            if q.target_len <= 63 {
+                                distance_bits(cand, q.target_len, q.peq, limit)
+                            } else {
+                                distance(cand, q.target, limit, mut row)
+                            }
+                        }
+                        let pass = if wide { edits*100 <= longest*23 } else { edits*5 <= longest }
+                        if pass && (best[k].width == 0 || edits*best[k].width < best[k].errors*longest) {
+                            if tokens[j].line > own && belongs_to_next(tokens, j, own, q.target, edits, longest, wide, mut row) {
+                                continue
+                            }
+                            best[k] = Best { first: i, last: j, errors: edits, width: longest, exact: false }
+                        }
                     }
-                }
-                let pass = if wide { edits*100 <= longest*23 } else { edits*5 <= longest }
-                if pass && (best[k].width == 0 || edits*best[k].width < best[k].errors*longest) {
-                    if tokens[j].line > own && belongs_to_next(tokens, j, own, q.target, edits, longest, wide, mut row) {
-                        continue
-                    }
-                    best[k] = Best { first: i, last: j, errors: edits, width: longest, exact: false }
+                    w = w+1
                 }
             }
         }

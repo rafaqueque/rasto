@@ -156,13 +156,13 @@ Benchmarked on:
 - **Machine**: Mac mini (Mac14,12), Apple M2 Pro, 10 cores (6 performance, 4 efficiency), 16 GB RAM
 - **OS**: macOS 27.4
 - **Compiler**: Blood 0.0.24, `blood build --release`
-- **Archive**: 22,650 structured JSON pages, about 378 MB, local read-only copy with warm page cache
+- **Archive**: 24,155 structured JSON pages, about 405 MB, local read-only copy with warm page cache
 - **Method**: wall-clock time, median of 5 runs, output written to `/dev/null`
 
 | Queries | Time |
 |---:|---:|
-| 3 names | 0.41 s |
-| 23 names | 0.55 s |
+| 3 names | 0.49 s |
+| 23 names | 0.57 s |
 
 The 3-name run searched `Teresa`, `Albuquerque` and `Ana Rita`. The 23-name run added `Jose`, `Maria`, `Antonio`, `Manuel`, `Joao`, `Pedro`, `Francisco`, `Carlos`, `Miguel`, `Luisa`, `Isabel`, `Beatriz`, `Catarina`, `Marta`, `Ines`, `Sofia`, `Vitoria`, `Helena` and `Margarida`.
 
@@ -173,7 +173,7 @@ The 3-name run searched `Teresa`, `Albuquerque` and `Ana Rita`. The 23-name run 
 - Started as a single-file name search.
 - Added structured page search, cross-page continuations, column detection and optional OCR preparation.
 - Replaced the first matcher with banded and bit-parallel edit distance and parallel file scanning.
-- Cut page decoding and matching work with a byte-level JSON scanner, streaming folds, exact-match fast paths and character-set prefiltering.
+- Cut page decoding and matching work with a byte-level JSON scanner, SIMD container skipping, streaming folds, exact-match fast paths, character-set prefiltering and bitset query filtering.
 - 21 Blood tests and 6 Python tests cover matching, page sequencing, multi-page continuation, malformed input and image preparation.
 
 ## What’s next

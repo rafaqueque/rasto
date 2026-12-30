@@ -72,10 +72,7 @@ priv struct Scan { data: [u8], at: u64, n: u64, bad: bool }
 
 @inline(always)
 priv fn sws(mut s: Scan) {
-    while s.at < s.n {
-        let b = s.data[s.at]
-        if b == 32 || b == 9 || b == 10 || b == 13 { s.at = s.at+1 } else { break }
-    }
+    while s.at < s.n && s.data[s.at] <= 32 { s.at = s.at+1 }
 }
 
 @inline(always)
@@ -107,14 +104,31 @@ priv fn skip_value(mut s: Scan) -> bool {
         let start = s.at
         while s.at < s.n {
             let c = s.data[s.at]
-            if c == 32 || c == 9 || c == 10 || c == 13 || c == 44 || c == 93 || c == 125 { break }
+            if c <= 32 || c == 44 || c == 93 || c == 125 { break }
             s.at = s.at+1
         }
         if s.at == start { s.bad = true; return false }
         return true
     }
     let depth: u64 = 0
+    let q = std.simd.u8x32.splat(34)
+    let o = std.simd.u8x32.splat(91)
+    let c1 = std.simd.u8x32.splat(93)
+    let c2 = std.simd.u8x32.splat(123)
+    let c3 = std.simd.u8x32.splat(125)
     while s.at < s.n {
+        while s.at+32 <= s.n {
+            let v = std.simd.u8x32.load(s.data, s.at)
+            let m = (v == q) | (v == o) | (v == c1) | (v == c2) | (v == c3)
+            let bits = std.simd.boolx32.bitmask(m)
+            if bits == 0 {
+                s.at = s.at+32
+            } else {
+                s.at = s.at + std.u32.trailing_zeros(bits).to_u64()
+                break
+            }
+        }
+        if s.at >= s.n { break }
         let c = s.data[s.at]
         if c == 34 {
             if !skip_string(mut s) { return false }
@@ -168,10 +182,23 @@ priv fn parse_line(mut s: Scan, mut out: str) -> bool {
             s.data[kstart+2] == 120 && s.data[kstart+3] == 116
         if is_text {
             if s.at >= s.n || s.data[s.at] != 34 { s.bad = true; return false }
-            let vstart = s.at
-            if !skip_string(mut s) { return false }
-            let vstop = s.at
-            let value = try { parse_string_value(s, vstart, vstop)? } catch { _ => { s.bad = true; "" } }
+            let vstart = s.at+1
+            let i = vstart
+            let esc = false
+            while i < s.n {
+                let b = s.data[i]
+                if b == 92 { esc = true; i = i+2 }
+                else if b == 34 { break }
+                else { i = i+1 }
+            }
+            if i >= s.n { s.bad = true; return false }
+            let vstop = i+1
+            s.at = vstop
+            let value = if !esc {
+                try { std.text.from_utf8_slice(s.data[vstart..i])? } catch { _ => { s.bad = true; "" } }
+            } else {
+                try { parse_string_value(s, vstart-1, vstop)? } catch { _ => { s.bad = true; "" } }
+            }
             if s.bad { return false }
             if !found { out.push(value); found = true }
         } else {
