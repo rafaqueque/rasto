@@ -19,8 +19,8 @@ Rasto means “trail” in Portuguese. It started as a small script for a real s
 Download the archive for your platform from [Releases](https://github.com/rafaqueque/rasto/releases), extract it, and put `rasto` on your `PATH`:
 
 ```sh
-tar -xzf rasto-v0.1.0-*.tar.gz
-cd rasto-v0.1.0-*/
+tar -xzf rasto-v0.1.1-*.tar.gz
+cd rasto-v0.1.1-*/
 ./rasto --help
 ```
 
